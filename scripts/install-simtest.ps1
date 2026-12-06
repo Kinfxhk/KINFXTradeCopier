@@ -51,7 +51,12 @@ $text = [IO.File]::ReadAllText($src, [Text.Encoding]::UTF8) -replace "`r`n", "`n
 if ($text -match '(?m)^\s*#define\s+KINFX_SIM_TEST') { Fail 'Source already contains a KINFX_SIM_TEST define; refusing to change it.' }
 $out = ("#define KINFX_SIM_TEST`n" + $text) -replace "`n", "`r`n"
 $bytes = (New-Object Text.UTF8Encoding($true)).GetPreamble() + [Text.Encoding]::UTF8.GetBytes($out)
-$sha = ([BitConverter]::ToString([Security.Cryptography.SHA256]::Create().ComputeHash($bytes)) -replace '-', '').ToLower()
+$hasher = [Security.Cryptography.SHA256]::Create()
+try {
+    $sha = ([BitConverter]::ToString($hasher.ComputeHash($bytes)) -replace '-', '').ToLower()
+} finally {
+    $hasher.Dispose()
+}
 
 if ($PSCmdlet.ShouldProcess($dst, "install SIM TEST build (sha256 $sha)")) {
     if (Test-Path $dst) {
@@ -66,6 +71,6 @@ if ($PSCmdlet.ShouldProcess($dst, "install SIM TEST build (sha256 $sha)")) {
     Write-Host ''
     Write-Host 'Next: (1) NinjaTrader > New > NinjaScript Editor, press F5 (wait for "Compile succeeded").'
     Write-Host '      (2) Create the allow-list file ONLY if your accounts are prop-firm simulated accounts:'
-    Write-Host "          $NinjaDocs\templates\KINFXTradeCopier\sim-allow.txt   (or answer Yes to the risk warning; see README, "Write sim-allow.txt by hand")"
+    Write-Host ('          ' + $NinjaDocs + '\templates\KINFXTradeCopier\sim-allow.txt   (or answer Yes to the risk warning; see README, "Write sim-allow.txt by hand")')
     Write-Host '      (3) New > KINFX Trade Copier.'
 }

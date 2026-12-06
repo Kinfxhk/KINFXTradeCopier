@@ -4313,15 +4313,15 @@ stateChanged(attached,"GUARDED PAUSE — no new entries; existing lifecycle + ne
             {
                 var row=new DockPanel();
                 var nb=NavTool(Lang.T("Logs"),"issue:logs",2);DockPanel.SetDock(nb,Dock.Right);row.Children.Add(nb);
-                string reason=Lang.Show(r.Latch.Reason);if(string.IsNullOrEmpty(reason))reason=r.Latch.Reason;if(reason.Length>90)reason=reason.Substring(0,90)+"…";
-                var t=Text((r.Alias.Length>0?r.Alias:r.Name)+": "+reason,12,Bad);t.TextWrapping=TextWrapping.Wrap;row.Children.Add(t);
+                string shown=r.Latch.Reason??"";string reason=Lang.Show(shown);if(string.IsNullOrEmpty(reason))reason=shown;if(reason.Length>90)reason=reason.Substring(0,90)+"…";
+                var t=Text(((r.Alias??"").Length>0?r.Alias:r.Name)+": "+reason,12,Bad);t.TextWrapping=TextWrapping.Wrap;row.Children.Add(t);
                 lines.Add(row);
             }
             foreach(var r in Rows.Where(x=>x.Role!="Leader"&&x.Advice.Length>0))
             {
                 var row=new DockPanel();
                 var sb=NavTool(Lang.T("Settings"),"issue:settings",1);DockPanel.SetDock(sb,Dock.Right);row.Children.Add(sb);
-                var t=Text((r.Alias.Length>0?r.Alias:r.Name)+": "+Lang.Show(r.Advice),12,Warn);t.TextWrapping=TextWrapping.Wrap;row.Children.Add(t);
+                var t=Text(((r.Alias??"").Length>0?r.Alias:r.Name)+": "+Lang.Show(r.Advice),12,Warn);t.TextWrapping=TextWrapping.Wrap;row.Children.Add(t);
                 lines.Add(row);
             }
             if(HeaderNotice.Length>0){var t=Text(Lang.Show(HeaderNotice),12,Warn);t.TextWrapping=TextWrapping.Wrap;lines.Add(t);}
@@ -4845,7 +4845,7 @@ stateChanged(attached,"GUARDED PAUSE — no new entries; existing lifecycle + ne
                 var sb=new System.Text.StringBuilder();
                 foreach(var l in logs)sb.Append(l.Time.ToString("yyyy-MM-dd HH:mm:ss")).Append("  ").Append(l.Level).Append("  ").Append(LogExport.Mask(l.Text,names)).AppendLine();
                 File.WriteAllText(file,sb.ToString(),new System.Text.UTF8Encoding(false));
-                Log("Log exported to "+file+" (account names masked).");
+                Log("Log exported to "+Path.GetFileName(file)+" (account names masked).");
             }
             catch(Exception ex){Log("Log export failed: "+ex.Message);}
         }

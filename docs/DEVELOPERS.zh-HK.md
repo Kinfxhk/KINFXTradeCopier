@@ -8,15 +8,15 @@
 
 首頁分數是**加權歷史檢查清單**，並非發佈就緒百分比。真 NT 勾號指向舊快照 `20dc6707c9e6`，不能視為後續引擎變更的驗收。[歷史 VM 記錄](VM-PROGRESS.md)包含 1 個模擬 Leader、2 個操作員確認的模擬 Prop Firm Follower，使用 MNQ、市價／限價／止損單、逐戶 Flat、TP／SL OCO、Leader 市價出場及 Follower 斷線重連。確實已有真實模擬測試，但範圍有限，並非目前源碼的驗收。
 
-## 目前離線證據
+## 離線基線證據（2026-10-14）
 
-源碼：[`src/AddOns/KINFXTradeCopier.cs`](../src/AddOns/KINFXTradeCopier.cs)，SHA-256：
+[`BASELINE-2026-10-14.json`](BASELINE-2026-10-14.json) 所記錄 [`src/AddOns/KINFXTradeCopier.cs`](../src/AddOns/KINFXTradeCopier.cs) 的 2026-10-14 基線 SHA-256：
 
 ```text
 d70b8a49ceeb87e2207fe5c9811203723ea7f0edae90d18ebeab334a10e210a5
 ```
 
-[確切源碼基線記錄](BASELINE-2026-10-14.json)包含在 Windows VM 上，針對上述源碼重現的以下結果：
+[`BASELINE-2026-10-14.json`](BASELINE-2026-10-14.json) 包含在 Windows VM 上針對該 2026-10-14 基線快照重現的以下結果（後續提交已更新 `src/AddOns/KINFXTradeCopier.cs`）：
 
 | 套件／檢查 | 結果 |
 |---|---|

@@ -11,8 +11,13 @@ t = SRC.read_bytes().decode('utf-8-sig').replace('\r\n', '\n')
 a = t.index('// END KINFX PURE\n')
 b = t.index('    public sealed class AccountRow')
 h = hashlib.sha256(t[a:b].encode('utf-8')).hexdigest()
-if '--check' in sys.argv:
-    want = sys.argv[sys.argv.index('--check') + 1]
+args = sys.argv[1:]
+if '--check' in args:
+    idx = args.index('--check')
+    if idx + 1 >= len(args):
+        print('usage: python scripts/engine_guard.py --check HEX')
+        sys.exit(2)
+    want = args[idx + 1]
     print('ENGINE_OK' if h == want else 'ENGINE_CHANGED ' + h)
     sys.exit(0 if h == want else 1)
 print(h)

@@ -37,7 +37,8 @@ class PublicSafetyTests(unittest.TestCase):
         self.assertTrue(hasattr(m, 'scan_public'), 'public verifier is missing')
         files = {'src/ok.cs': b'class X {}', 'docs/secret.md': b'api_key = ' + b'abcdefghijklmnopqrstuvwxyz',
                  'tools/bad.dll': b'MZ', 'docs/path.md': b'location ' + b'C:' + b'\\Users\\' + b'private\\data',
-                 '.artifacts/private.log': b'api_key = not-public'}
+                 '.artifacts/private.log': b'api_key = not-public',
+                 'pkg/__pycache__/a.pyc': b'/' + b'Users/private/pkg/a.py'}
         findings = m.scan_public(files)
         self.assertEqual({'docs/secret.md', 'tools/bad.dll', 'docs/path.md'}, {f['path'] for f in findings})
         self.assertNotIn('abcdefghijklmnopqrstuvwxyz', str(findings))

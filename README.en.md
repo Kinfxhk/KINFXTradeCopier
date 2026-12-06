@@ -82,7 +82,7 @@ One window, four tabs: **Monitor** (watch while copying), **Settings** (change w
 3. Answer **Yes** to the "trusted source" question; if it says the file already exists, **Yes** replaces an older copy of this add-on only.
 4. Restart NinjaTrader when asked, then open *New > KINFX Trade Copier*.
 
-> This zip was compiled and its Dashboard opened on real NinjaTrader, but Resume new entries, Re-follow and email alerts have not been run after Start yet (see "Know the limits").
+> On real NinjaTrader, this v0.3.2 zip was compiled, its Dashboard opened, and it was used for the leader-disconnect check; Resume new entries and Re-follow were checked the same day on v0.3.1 (which differs only by that disconnect-lock fix); email alerts still have no real-NinjaTrader delivery check (see "Know the limits").
 
 <details>
 <summary>Install from the source</summary>
