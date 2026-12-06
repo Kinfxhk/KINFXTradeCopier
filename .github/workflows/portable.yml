@@ -21,3 +21,21 @@ jobs:
           python-version: ${{ matrix.python }}
       - name: Stdlib checks only — no NT8 or broker
         run: python -B -m unittest discover -s tests -p 'test_*.py' -v
+      - name: Language table, public verifier and progress sync
+        shell: bash
+        run: |
+          python -B scripts/gen_lang.py --check
+          python -B scripts/offline.py verify
+          python -B scripts/progress.py --check
+      - name: Parse install-simtest.ps1 with Windows PowerShell
+        if: runner.os == 'Windows'
+        shell: powershell
+        run: |
+          $tokens = $null
+          $errors = $null
+          $path = (Resolve-Path 'scripts\install-simtest.ps1').Path
+          $null = [System.Management.Automation.Language.Parser]::ParseFile($path, [ref]$tokens, [ref]$errors)
+          if ($errors.Count -gt 0) {
+            [Console]::Error.WriteLine(($errors | Out-String))
+            exit 1
+          }

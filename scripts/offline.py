@@ -1,5 +1,5 @@
 """Safe offline verification. Uses Python's standard library only."""
-from pathlib import Path
+from pathlib import Path, PurePosixPath
 import re
 import sys
 import argparse
@@ -32,7 +32,7 @@ def scan_public(files):
     """Heuristic public-tree guard; never return matched content."""
     findings = []
     for name, data in sorted(files.items()):
-        if name.split('/')[0] in ('.git', '.artifacts', '__pycache__'):
+        if any(part in ('.git', '.artifacts', '__pycache__') for part in PurePosixPath(name).parts):
             continue
         reason = None
         if Path(name).suffix.lower() in ('.dll', '.exe', '.pdb', '.pfx', '.key', '.pem', '.zip') or data.startswith((b'MZ', b'\x7fELF')):

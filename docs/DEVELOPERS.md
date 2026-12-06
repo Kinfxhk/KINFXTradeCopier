@@ -8,15 +8,15 @@ This is an MIT **source alpha**, not a generally accepted simulation/provider re
 
 The front-page scores are a **weighted historical checklist**, not release-readiness percentages. Its real-NT ticks refer to the older snapshot `20dc6707c9e6`; they do not accept later engine changes. Historical [VM test records](VM-PROGRESS.md) show one simulator leader and two operator-attested simulated prop-firm followers on MNQ, Market / Limit / Stop, per-account Flat, TP/SL OCO, leader market exit and follower disconnect/reconnect. There has been real simulation testing; it is limited, not current-source acceptance.
 
-## Current offline evidence
+## Offline baseline evidence (2026-10-14)
 
-Source file: [`src/AddOns/KINFXTradeCopier.cs`](../src/AddOns/KINFXTradeCopier.cs), SHA-256:
+2026-10-14 baseline SHA-256 for [`src/AddOns/KINFXTradeCopier.cs`](../src/AddOns/KINFXTradeCopier.cs) recorded in [`BASELINE-2026-10-14.json`](BASELINE-2026-10-14.json):
 
 ```text
 d70b8a49ceeb87e2207fe5c9811203723ea7f0edae90d18ebeab334a10e210a5
 ```
 
-The [exact-source baseline record](BASELINE-2026-10-14.json) contains the Windows VM replay for that source:
+[`BASELINE-2026-10-14.json`](BASELINE-2026-10-14.json) contains the Windows VM replay for that 2026-10-14 baseline snapshot (later commits updated `src/AddOns/KINFXTradeCopier.cs`):
 
 | Suite / check | Result |
 |---|---|

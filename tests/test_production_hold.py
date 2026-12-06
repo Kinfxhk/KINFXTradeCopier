@@ -372,8 +372,8 @@ class FrameworkBehaviorHoldTests(unittest.TestCase):
         cls.core = cls.compiler.parent / "mscorlib.dll"
         cls.root = Path(os.environ["KINFX_HOLD_SCRATCH"]).resolve(strict=True) / ("hold-" + uuid.uuid4().hex)
         cls.root.mkdir()
-        cls.text = SOURCE.read_text(encoding="utf-8")
         (cls.root / "source-snapshot.cs").write_bytes(SOURCE.read_bytes())
+        cls.text = default_build_view(SOURCE.read_text(encoding="utf-8"))
         cls.env = dict(os.environ, TMP=str(cls.root), TEMP=str(cls.root), TMPDIR=str(cls.root))
         cls.auditor = cls.root / "Audit.exe"
         cls.compile("Audit.cs", AUDITOR, cls.auditor)

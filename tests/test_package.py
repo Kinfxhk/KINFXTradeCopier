@@ -93,6 +93,21 @@ class PublicPackage(unittest.TestCase):
             self.assertNotIn('git checkout release-candidate', text, name)
         self.assertTrue((ROOT / 'scripts' / 'install-simtest.ps1').is_file())
 
+    def test_install_simtest_ps1_parses_in_powershell(self):
+        import os, shutil, subprocess
+        ps = shutil.which('powershell.exe')
+        if not ps:
+            self.skipTest('powershell.exe not available')
+        env = dict(os.environ, KINFX_PS1=str(ROOT / 'scripts' / 'install-simtest.ps1'))
+        cmd = (
+            "$t = $null; $e = $null; "
+            "$null = [System.Management.Automation.Language.Parser]::ParseFile($env:KINFX_PS1, [ref]$t, [ref]$e); "
+            "if ($e.Count -gt 0) { [Console]::Error.WriteLine(($e | Out-String)); exit 1 }"
+        )
+        result = subprocess.run([ps, '-NoLogo', '-NoProfile', '-NonInteractive', '-Command', cmd],
+                                env=env, capture_output=True, text=True, timeout=30)
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+
     def test_license_and_alpha_boundary_are_present(self):
         self.assertIn('MIT License', (ROOT / 'LICENSE').read_text(encoding='utf-8'))
         # The landing page is Chinese only (2026-10-15); its English twin is README.en.md.
