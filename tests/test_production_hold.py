@@ -334,6 +334,7 @@ internal sealed class CopierEngine {
     readonly object controlGate=new object();
     int controlGeneration;
     bool entries=true;
+    bool pauseOnly;
     int reached=0, logged=0;
     readonly Action<string> log;
     public CopierEngine(bool throwing) { log=s=>{logged++;if(throwing)throw new InvalidOperationException("harmless logger failure");}; }

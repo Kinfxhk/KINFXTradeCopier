@@ -1120,6 +1120,16 @@ namespace NinjaTrader.NinjaScript.AddOns.Kinfx
             foreach (var n in order.OrderByDescending(x => x.Length)) result = result.Replace(n, "ACCOUNT-" + number[n]);
             return result;
         }
+        // Filesystem exceptions carry the full path (and so the operator's user name) inside ex.Message,
+        // and every message logged here is written to the daily log file. Log the class of failure
+        // instead: stable text, translatable, no personal path.
+        public static string Reason(Exception ex)
+        {
+            if (ex == null) return "";
+            if (ex is UnauthorizedAccessException) return "access denied";
+            if (ex is IOException) return "I/O error";
+            return ex.GetType().Name;
+        }
     }
     // Read-only avg/qty drift. Display and notification only: this type never submits, changes, cancels or flattens.
     public enum PositionConsistencyStatus
@@ -1963,6 +1973,8 @@ namespace NinjaTrader.NinjaScript.AddOns.Kinfx
             t["wait"] = new[] { "等待", "待機", "대기" };
             t["n/a"] = new[] { "不適用", "該当なし", "해당 없음" };
             t["Avg warn ticks NOT saved (used for this session only): {0}"] = new[] { "均價警告 ticks 未儲存（僅本次工作階段使用）：{0}", "平均価格の警告ティックは保存されていません（このセッションのみ使用）：{0}", "평균가 경고 틱이 저장되지 않음 (이번 세션에만 사용): {0}" };
+            t["access denied"] = new[] { "拒絕存取", "アクセスが拒否されました", "액세스가 거부되었습니다" };
+            t["I/O error"] = new[] { "I/O 錯誤", "I/O エラー", "I/O 오류" };
             t["Micro Nasdaq-100"] = new[] { "微型納斯達克100", "マイクロ Nasdaq-100", "마이크로 나스닥100" };
             t["Nasdaq-100"] = new[] { "納斯達克100", "Nasdaq-100", "나스닥100" };
             t["Micro S&P 500"] = new[] { "微型標普500", "マイクロ S&P 500", "마이크로 S&P 500" };
@@ -4831,7 +4843,7 @@ stateChanged(attached,"GUARDED PAUSE — no new entries; existing lifecycle + ne
             catch(Exception ex)
             {
                 logFileErrorLogged=true;
-                var err=LogClassifier.Classify("Log file write failed (daily log disabled for this session): "+ex.Message,dashboard.Rows.Select(r=>r.Name));err.Time=DateTime.Now;
+                var err=LogClassifier.Classify("Log file write failed (daily log disabled for this session): "+LogExport.Reason(ex),dashboard.Rows.Select(r=>r.Name));err.Time=DateTime.Now;
                 logs.Enqueue(err);while(logs.Count>LogCap)logs.Dequeue();dashboard.AddLog(err);
             }
         }
@@ -4847,7 +4859,7 @@ stateChanged(attached,"GUARDED PAUSE — no new entries; existing lifecycle + ne
                 File.WriteAllText(file,sb.ToString(),new System.Text.UTF8Encoding(false));
                 Log("Log exported to "+Path.GetFileName(file)+" (account names masked).");
             }
-            catch(Exception ex){Log("Log export failed: "+ex.Message);}
+            catch(Exception ex){Log("Log export failed: "+LogExport.Reason(ex));}
         }
         // ---- Email alerts: notify.txt + NinjaTrader's default email share service (no password or SMTP server in KINFX). ----
         string NotifyPath {get{return Path.Combine(DirectoryPath,"notify.txt");}}
@@ -4858,7 +4870,7 @@ stateChanged(attached,"GUARDED PAUSE — no new entries; existing lifecycle + ne
             if(s==null)return;
             if(s.To.Length>0&&!NotifyPrefs.IsAddress(s.To)){SetNotifyStatus(Lang.T("Not saved: enter one plain email address like name@example.com"),true);return;}
             try{Directory.CreateDirectory(DirectoryPath);SettingsStore.AtomicWriteLines(NotifyPath,NotifyPrefs.Serialize(s));notify=s;Log(s.Enabled?"Email alerts on: "+string.Join(", ",NotifyPrefs.Kinds.Where(k=>s.On.Contains(k))):"Email alerts off.");SetNotifyStatus(Lang.T(s.Enabled?"Saved. Alerts are on.":"Saved. Alerts are off."),false);}
-            catch(Exception ex){Log("Settings NOT saved: "+ex.Message);SetNotifyStatus(Lang.F("Settings NOT saved: {0}",ex.Message),true);}
+            catch(Exception ex){Log("Settings NOT saved: "+LogExport.Reason(ex));SetNotifyStatus(Lang.F("Settings NOT saved: {0}",LogExport.Reason(ex)),true);}
         }
         void SetNotifyStatus(string text,bool bad){if(dashboard!=null&&dashboard.NotifyStatus!=null){dashboard.NotifyStatus.Text=text;dashboard.NotifyStatus.Foreground=bad?DashboardView.Bad:DashboardView.Muted;}}
         void TestNotify(NotifyPrefs.Settings s)
@@ -4912,7 +4924,7 @@ stateChanged(attached,"GUARDED PAUSE — no new entries; existing lifecycle + ne
             dashboard.LanguageChanging=ChangeLanguage;dashboard.Command=Command;dashboard.BulkNotice=Log;dashboard.PauseRow=Pause;dashboard.RowSettings=r=>Edit(new[]{r});dashboard.FollowRow=Follow;dashboard.FlatRow=FlatOne;ShowAsk();dashboard.AskChanged=SetAsk;
             notify=LoadNotify(NotifyPath);dashboard.ShowNotify(notify);dashboard.NotifySave=SaveNotify;dashboard.NotifyTest=TestNotify;
             dashboard.ApplyColumns(LoadColumns(ColumnsPath));dashboard.ColumnsChanged=SaveColumns;
-            dashboard.AvgWarnChanged=ticks=>{avgWarnTicks=ticks;try{DisplayPrefs.SaveAvgWarnTicks(DisplayPrefsPath,ticks);}catch(Exception ex){Log(string.Format(CultureInfo.InvariantCulture,PositionConsistency.NotSaved,ex.Message));}RefreshPositionConsistencySafe();};
+            dashboard.AvgWarnChanged=ticks=>{avgWarnTicks=ticks;try{DisplayPrefs.SaveAvgWarnTicks(DisplayPrefsPath,ticks);}catch(Exception ex){Log(string.Format(CultureInfo.InvariantCulture,PositionConsistency.NotSaved,LogExport.Reason(ex)));}RefreshPositionConsistencySafe();};
             dashboard.LeaderBox.SelectionChanged+=(s,e)=>{if(engine.Attached)return;leaderName=dashboard.LeaderBox.SelectedItem as string ?? "";foreach(var row in dashboard.Rows){row.Role=row.Name==leaderName?"Leader":"Follower";if(row.Role=="Leader")row.Enabled=false;row.Changed();}dashboard.ResortLeaderFirst();};
             dashboard.AccountGrid.RowEditEnding+=(s,e)=>Dispatch(()=>{foreach(var row in dashboard.Rows){row.Changed();}dashboard.UpdateCards();});
             dashboard.InstrumentBox.LostKeyboardFocus+=(s,e)=>NormalizeInstrumentBox();
@@ -4975,14 +4987,14 @@ stateChanged(attached,"GUARDED PAUSE — no new entries; existing lifecycle + ne
         }
         // Saved choice wins; otherwise follow the Windows UI language (zh-* / ja / ko, anything else English). A missing or bad file never blocks anything.
         static string LoadLanguage(string path){try{if(File.Exists(path)){string c=File.ReadAllText(path).Trim().ToLowerInvariant();if(Lang.IsValid(c))return c;}}catch{}return Lang.Detect(System.Globalization.CultureInfo.InstalledUICulture.Name,System.Globalization.CultureInfo.CurrentCulture.Name,System.Globalization.CultureInfo.CurrentUICulture.Name);}
-        void SaveLanguage(string code){try{Directory.CreateDirectory(DirectoryPath);File.WriteAllText(LanguagePath,code);}catch(Exception ex){Log("Settings NOT saved: "+ex.Message);}}
+        void SaveLanguage(string code){try{Directory.CreateDirectory(DirectoryPath);File.WriteAllText(LanguagePath,code);}catch(Exception ex){Log("Settings NOT saved: "+LogExport.Reason(ex));}}
         string SettingsPath {get {return Path.Combine(DirectoryPath,instanceId+".xml");}}
         string LatchPath {get{return Path.Combine(DirectoryPath,"risk-latches.xml");}}
         void PersistLatch(string account,string reason)
         {
             // Synchronous atomic journal BEFORE the engine continues. Restart/window changes cannot clear this latch.
             try {SettingsStore.SaveLatch(LatchPath,account,reason);}
-            catch(Exception ex){engine.GuardedPause();Log("DURABLE LATCH WRITE FAILED: "+account+" / "+ex.Message+". Entries paused; do not restart until reviewed.");throw;}
+            catch(Exception ex){engine.GuardedPause();Log("DURABLE LATCH WRITE FAILED: "+account+" / "+LogExport.Reason(ex)+". Entries paused; do not restart until reviewed.");throw;}
         }
         void MergeLatches()
         {
@@ -4993,7 +5005,7 @@ stateChanged(attached,"GUARDED PAUSE — no new entries; existing lifecycle + ne
         {
             string index=Path.Combine(DirectoryPath,"last-workspace.xml");
             try {if(File.Exists(index)){var x=XElement.Load(index);string id=(string)x.Attribute("id");Guid g;if(Guid.TryParseExact(id,"N",out g)){string file=Path.Combine(DirectoryPath,id+".xml");if(File.Exists(file))ApplyXml(XElement.Load(file));}}}
-            catch(Exception ex){settingsCorrupt=true;Log("Settings index unreadable — Start blocked. "+ex.Message);}
+            catch(Exception ex){settingsCorrupt=true;Log("Settings index unreadable — Start blocked. "+LogExport.Reason(ex));}
         }
         void LoadDisk() {if(File.Exists(SettingsPath))ApplyXml(XElement.Load(SettingsPath));}
         void ApplyXml(XElement x)
@@ -5039,7 +5051,7 @@ stateChanged(attached,"GUARDED PAUSE — no new entries; existing lifecycle + ne
         {
             if(!dashboard.TryCommitSettings()){Log("Settings NOT saved: correct invalid per-account Ratio / row values first.");return;}
             try {if(settingsCorrupt)throw new InvalidDataException(Lang.T("Previously unreadable settings; preserve original files, restore a verified backup before restarting."));SettingsStore.AtomicSave(SettingsPath,Export());SettingsStore.AtomicSave(Path.Combine(DirectoryPath,"last-workspace.xml"),new XElement("Last",new XAttribute("id",instanceId)));}
-            catch(Exception ex){settingsCorrupt=true;engine.GuardedPause();Log("PERSISTENCE ERROR — entries paused, restart blocked until reviewed: "+ex.Message);}
+            catch(Exception ex){settingsCorrupt=true;engine.GuardedPause();Log("PERSISTENCE ERROR — entries paused, restart blocked until reviewed: "+LogExport.Reason(ex));}
         }
         void Log(string message)
         {
@@ -5095,12 +5107,12 @@ stateChanged(attached,"GUARDED PAUSE — no new entries; existing lifecycle + ne
             askSkipped=LoadAsk(AskPath); // merge with what other tabs saved, never overwrite it with an older copy
             bool changed=ask?askSkipped.Remove(kind):askSkipped.Add(kind);if(!changed){ShowAsk();return;}
             try{Directory.CreateDirectory(DirectoryPath);SettingsStore.AtomicWriteLines(AskPath,ConfirmPrefs.Serialize(askSkipped));Log(ask?"Confirmation turned back on: "+ConfirmPrefs.Label(kind):"Confirmation turned off: "+ConfirmPrefs.Label(kind)+" (risk warnings and Unlock are still always asked)");}
-            catch(Exception ex){if(ask)askSkipped.Add(kind);else askSkipped.Remove(kind);Log("Settings NOT saved: "+ex.Message);ShowAsk();}
+            catch(Exception ex){if(ask)askSkipped.Add(kind);else askSkipped.Remove(kind);Log("Settings NOT saved: "+LogExport.Reason(ex));ShowAsk();}
         }
         string ColumnsPath {get{return Path.Combine(DirectoryPath,"columns.txt");}}
         static HashSet<string> LoadColumns(string path){return ColumnPrefs.Load(path);}
         // Display only: never touches settings, engine or orders. A failed save keeps the on-screen choice for this window and says so.
-        void SaveColumns(HashSet<string> hidden){try{Directory.CreateDirectory(DirectoryPath);SettingsStore.AtomicWriteLines(ColumnsPath,ColumnPrefs.Serialize(hidden));}catch(Exception ex){Log("Settings NOT saved: "+ex.Message);}}
+        void SaveColumns(HashSet<string> hidden){try{Directory.CreateDirectory(DirectoryPath);SettingsStore.AtomicWriteLines(ColumnsPath,ColumnPrefs.Serialize(hidden));}catch(Exception ex){Log("Settings NOT saved: "+LogExport.Reason(ex));}}
         void ShowAsk(){foreach(var k in ConfirmPrefs.Kinds){var cb=dashboard.AskBox(k);if(cb!=null)cb.IsChecked=!askSkipped.Contains(k);}}
         void Command(string c)
         {
@@ -5339,7 +5351,7 @@ stateChanged(attached,"GUARDED PAUSE — no new entries; existing lifecycle + ne
                 }
                 SettingsStore.AtomicWriteLines(RecentPath,list.ToArray());
             }
-            catch(Exception ex){Log("Settings NOT saved: "+ex.Message);}
+            catch(Exception ex){Log("Settings NOT saved: "+LogExport.Reason(ex));}
         }
         string[] syncNames=new string[0];string syncNoticeKey="";
         // Names of the accounts the dashboard WOULD list right now (same filter as Refresh). Read-only: touches no account state.
@@ -5442,7 +5454,7 @@ stateChanged(attached,"GUARDED PAUSE — no new entries; existing lifecycle + ne
                 // Disk latch is newer than workspace in many restart scenarios. Merge locks conservatively.
                 if(File.Exists(SettingsPath))foreach(var disk in SettingsStore.FromXml(XElement.Load(SettingsPath)))if(disk.Latch.Locked){SavedAccount item;if(saved.TryGetValue(disk.Name,out item))item.Latch=disk.Latch;else saved[disk.Name]=disk;}
                 dashboard.Rows.Clear();Refresh();}
-            catch(Exception ex){settingsCorrupt=true;Log("Restore failed — Start blocked: "+ex.Message);}
+            catch(Exception ex){settingsCorrupt=true;Log("Restore failed — Start blocked: "+LogExport.Reason(ex));}
         }
         public override void Cleanup() {if(cleaned)return;timer.Stop();closing=true;Persist();engine.Dispose();FlushDailyFile();cleaned=true;base.Cleanup();}
     }
