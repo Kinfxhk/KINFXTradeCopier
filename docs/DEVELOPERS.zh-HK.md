@@ -84,7 +84,13 @@ d70b8a49ceeb87e2207fe5c9811203723ea7f0edae90d18ebeab334a10e210a5
 python -B -m unittest discover -s tests -p 'test_*.py' -v
 ```
 
-可攜檢查涵蓋打包／安全封鎖及獨立 Python SPEC，**不是 C# 引擎實作**或券商執行。可以閱讀代碼、重現合成失敗及提出專注修正。本 repo 不提供廠商 DLL 或已編譯交易程式。有複製源碼的 SIM TEST 安裝腳本，但沒有簽署／已覆核的一般發佈版。
+可攜檢查涵蓋打包／安全封鎖及獨立 Python SPEC，**不是 C# 引擎實作**或券商執行。可以閱讀代碼、重現合成失敗及提出專注修正。
+
+### 可選的 Windows Framework 行為測試
+
+`portable.yml` 在 Windows matrix 設定 `KINFX_HOLD_CSC`（已安裝的 Framework `csc.exe`）與 `KINFX_HOLD_SCRATCH`（暫存資料夾），令 `FrameworkBehaviorHoldTests` 真正編譯那 16 組抽取出的入口矩陣，而非一直略過。本機相同：把這兩個變數指向編譯器與空資料夾即可；`scripts/offline.py verify` 會刻意移除它們。
+
+檔案系統錯誤日誌改用 `LogExport.Reason`：以失敗類別（`access denied`、`I/O error` 或例外類型）取代 `ex.Message`，因為後者內含操作者的完整路徑，會寫入每日日誌。本 repo 不提供廠商 DLL 或已編譯交易程式。有複製源碼的 SIM TEST 安裝腳本，但沒有簽署／已覆核的一般發佈版。
 
 [建置](BUILD.md) · [測試／遮蓋敏感資料的報告](COMMUNITY-TESTING.md) · [貢獻流程](../CONTRIBUTING.md) · [請勿執行的操作](DO-NOT-DO.md) · [安全封鎖](SAFETY-HOLD.md) · [模擬計劃（歷史計劃，不代表授權）](SIM-TEST-PLAN.md) · [路線圖](ROADMAP.md)。
 

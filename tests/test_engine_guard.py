@@ -34,6 +34,12 @@ class EngineGuardCliTests(unittest.TestCase):
         self.assertEqual(res.stderr, '')
         self.assertNotIn('Traceback', res.stdout + res.stderr)
 
+    def test_check_with_empty_hash_is_a_mismatch_not_a_missing_argument(self):
+        res = run_guard('--check', '')
+        self.assertEqual(res.returncode, 1, res.stdout + res.stderr)
+        self.assertTrue(res.stdout.startswith('ENGINE_CHANGED '), res.stdout)
+        self.assertEqual(res.stderr, '')
+
     def test_check_matching_hash_exits_0_with_engine_ok(self):
         printed = run_guard().stdout.strip()
         res = run_guard('--check', printed)
