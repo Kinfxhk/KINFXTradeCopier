@@ -1130,6 +1130,15 @@ namespace NinjaTrader.NinjaScript.AddOns.Kinfx
             if (ex is IOException) return "I/O error";
             return ex.GetType().Name;
         }
+        // Same rule for the places that must keep a non-filesystem message: a validation or provider
+        // error keeps the sentence the UI shows, while an I/O failure collapses to its class so no
+        // path reaches the log.
+        public static string Detail(Exception ex)
+        {
+            if (ex == null) return "";
+            if (ex is IOException || ex is UnauthorizedAccessException) return Reason(ex);
+            return ex.Message;
+        }
     }
     // Read-only avg/qty drift. Display and notification only: this type never submits, changes, cancels or flattens.
     public enum PositionConsistencyStatus
@@ -4996,10 +5005,17 @@ stateChanged(attached,"GUARDED PAUSE — no new entries; existing lifecycle + ne
             try {SettingsStore.SaveLatch(LatchPath,account,reason);}
             catch(Exception ex){engine.GuardedPause();Log("DURABLE LATCH WRITE FAILED: "+account+" / "+LogExport.Reason(ex)+". Entries paused; do not restart until reviewed.");throw;}
         }
+        bool latchesUnreadable;
         void MergeLatches()
         {
-            foreach(var pair in SettingsStore.ReadLatches(LatchPath))
-            {SavedAccount item;if(!saved.TryGetValue(pair.Key,out item))saved[pair.Key]=item=new SavedAccount {Name=pair.Key};item.Latch.Locked=true;item.Latch.Reason=pair.Value;}
+            try
+            {
+                foreach(var pair in SettingsStore.ReadLatches(LatchPath))
+                {SavedAccount item;if(!saved.TryGetValue(pair.Key,out item))saved[pair.Key]=item=new SavedAccount {Name=pair.Key};item.Latch.Locked=true;item.Latch.Reason=pair.Value;}
+            }
+            // An unreadable latch file must block Start here. Letting it reach Command's generic catch
+            // logged "UI action failed", classified it as Error, sent an email and published the path.
+            catch(Exception ex){latchesUnreadable=true;Log("PERSISTENCE ERROR — risk latches unreadable, Start blocked: "+LogExport.Reason(ex));}
         }
         void LoadDefault()
         {
@@ -5036,7 +5052,7 @@ stateChanged(attached,"GUARDED PAUSE — no new entries; existing lifecycle + ne
                 RefreshPositionConsistencySafe();
                 dashboard.UpdateCards();
             }
-            catch(Exception ex){Log("Refresh error: "+ex.Message);}finally{loading=false;}
+            catch(Exception ex){Log("Refresh error: "+LogExport.Detail(ex));}finally{loading=false;}
         }
         static RiskSettings NewSettingsFor(Account a){var r=new RiskSettings();r.Alias=CopierEngine.AliasFor(a.Name);return r;}
         // Every listed account shows an alias: a saved / sim-allow alias wins, otherwise the generated short one.
@@ -5129,7 +5145,7 @@ stateChanged(attached,"GUARDED PAUSE — no new entries; existing lifecycle + ne
                 if(c=="batch"){Edit(Selected());return;}
                 if(c=="enable"||c=="disable"){foreach(var row in Selected()){row.Enabled=c=="enable"&&row.Role!="Leader"&&CopierEngine.Listable(row.Account);row.Changed();}dashboard.UpdateCards();}
             }
-            catch(Exception ex){Log("UI action failed: "+ex.Message);}
+            catch(Exception ex){Log("UI action failed: "+LogExport.Detail(ex));}
         }
         void EditTradingDay()
         {
@@ -5148,7 +5164,7 @@ stateChanged(attached,"GUARDED PAUSE — no new entries; existing lifecycle + ne
             var leader=dashboard.Rows.FirstOrDefault(r=>r.Name==(string)dashboard.LeaderBox.SelectedItem);
             if(leader==null){Log("Choose a simulation leader.");return;}
             var inst=Instrument.GetInstrument(InstrumentText(),false);if(inst==null){Log("Unknown exact instrument.");return;}
-            MergeLatches();foreach(var row in dashboard.Rows){SavedAccount stored;if(saved.TryGetValue(row.Name,out stored)&&stored.Latch.Locked)row.Latch=stored.Latch;}
+            latchesUnreadable=false;MergeLatches();if(latchesUnreadable)return;foreach(var row in dashboard.Rows){SavedAccount stored;if(saved.TryGetValue(row.Name,out stored)&&stored.Latch.Locked)row.Latch=stored.Latch;}
             var selected=dashboard.Rows.Where(r=>r.Enabled&&r!=leader&&!r.Paused).ToArray();if(selected.Length==0){Log("Enable at least one unpaused follower.");return;}
             if(selected.Any(r=>!r.Settings.Valid()||r.Latch.Locked)){Log("Invalid finite settings or risk-latched follower. Review Settings / confirmed reset.");return;}
             if(!ConfirmScope(ConfirmPrefs.Start,Lang.F("Start simulation copying to exactly {0} follower account(s) on {1}?\n\n{2}\n\nLocal copier guards only. No adoption; all selected accounts must be flat / no working instrument orders.",selected.Length,inst.FullName,DashboardChoices.StartSummary(leader.Name,inst.FullName,2,selected.Select(r=>new StartSummaryRow{Name=string.IsNullOrEmpty(r.Settings.Alias)?r.Name:r.Settings.Alias+" ("+r.Name+")",Ratio=r.Settings.Ratio}).ToArray(),IsDryRun())),selected.Select(r=>r.Account).Concat(new[]{leader.Account}).ToArray()))return;
@@ -5247,7 +5263,7 @@ stateChanged(attached,"GUARDED PAUSE — no new entries; existing lifecycle + ne
             foreach(var row in ok)
             {
                 try{SettingsStore.RemoveLatch(LatchPath,row.Name);row.Latch=new RiskLatch();row.Status="Disarmed";row.Changed();Log("Confirmed unlock: "+row.Name+"; still disarmed.");}
-                catch(Exception ex){Log("Unlock refused: "+row.Name+": "+ex.Message);}
+                catch(Exception ex){Log("Unlock refused: "+row.Name+": "+LogExport.Detail(ex));}
             }
             Persist();dashboard.UpdateCards();
             if(keep.Count>0)Log(Lang.F("Still locked: {0}",string.Join("; ",keep)));
@@ -5262,7 +5278,7 @@ stateChanged(attached,"GUARDED PAUSE — no new entries; existing lifecycle + ne
                 if(!RiskPolicy.CanUnlock(row.Settings,raw-row.Settings.Baseline,equity,a.Connection!=null&&a.Connection.Status==ConnectionStatus.Connected))throw new InvalidOperationException(Lang.T("Current telemetry / floor / local high-water still blocks unlock."));
                 SettingsStore.RemoveLatch(LatchPath,row.Name);row.Latch=new RiskLatch();row.Status="Disarmed";row.Changed();Persist();Log("Confirmed unlock: "+row.Name+"; still disarmed.");
             }
-            catch(Exception ex){Log("Unlock refused: "+ex.Message);}
+            catch(Exception ex){Log("Unlock refused: "+LogExport.Detail(ex));}
         }
         void FlatOne(AccountRow row)
         {
@@ -5418,7 +5434,7 @@ stateChanged(attached,"GUARDED PAUSE — no new entries; existing lifecycle + ne
         }
         void Tick()
         {
-            try{SyncAccounts();}catch(Exception ex){Log("Account sync error: "+ex.Message);}
+            try{SyncAccounts();}catch(Exception ex){Log("Account sync error: "+LogExport.Detail(ex));}
             if(engine.Attached)engine.Poll();
             PollCashBalances(dashboard.Rows,
                 r=>r.Account!=null&&CopierEngine.Listable(r.Account),
@@ -5433,14 +5449,14 @@ stateChanged(attached,"GUARDED PAUSE — no new entries; existing lifecycle + ne
                     {
                         var a=r.Account;r.Position=qtyInst==null?0:CopierEngine.Position(a,qtyInst);r.Realized=a.Get(AccountItem.RealizedProfitLoss,a.Denomination);r.Unrealized=a.Get(AccountItem.UnrealizedProfitLoss,a.Denomination);r.Equity=a.Get(AccountItem.NetLiquidation,a.Denomination);r.Sod=a.Get(AccountItem.SodLiquidatingValue,a.Denomination);r.Pnl=r.Realized+r.Unrealized-(r.Settings.BaselineSet?r.Settings.Baseline:0);r.Connection=a.Connection==null?"Disconnected":a.Connection.Status.ToString();r.Changed();
                     }
-                    catch(Exception ex){r.Status="Telemetry error";r.Changed();Log(r.Name+": "+ex.Message);}
+                    catch(Exception ex){r.Status="Telemetry error";r.Changed();Log(r.Name+": "+LogExport.Detail(ex));}
                 }
                 RefreshPositionConsistencySafe();
                 dashboard.UpdateCards();
             }
             if(engine.Attached && ++persistTicks>=30){persistTicks=0;Persist();}
             dashboard.ShowResume(engine.CanResume);
-            if(engine.Attached){try{RefollowClosed(true);}catch(Exception ex){Log("Auto re-follow error: "+ex.Message);}}
+            if(engine.Attached){try{RefollowClosed(true);}catch(Exception ex){Log("Auto re-follow error: "+LogExport.Detail(ex));}}
             {var lr=dashboard.Rows.FirstOrDefault(r=>r.Role=="Leader");int lp=lr==null?0:lr.Position;dashboard.ShowRefollow(engine.Attached?dashboard.Rows.Count(r=>r.Role!="Leader"&&Refollow.Eligible(r.ExitClosed,r.Enabled||r.FollowPending,r.Latch.Locked,r.Paused,r.Connection=="Connected",r.Position)):0);}
             string day=RiskPolicy.TradingDay(DateTime.UtcNow,zone,resetHour);
             if(lastDay.Length==0){lastDay=day;return;}if(day!=lastDay){lastDay=day;if(boundaryMode==BoundaryMode.Notify)Log("Trading-day boundary "+zone+" "+resetHour+":00 (DST aware). Notice only: entries NOT paused. Baseline / latch NOT auto-reset.");else{engine.GuardedPause();Log("Trading-day boundary "+zone+" "+resetHour+":00 (DST aware). New entries paused. Baseline / latch NOT auto-reset. Confirm new baseline and unlock while flat.");}Persist();}

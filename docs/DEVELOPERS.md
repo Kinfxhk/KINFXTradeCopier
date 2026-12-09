@@ -89,7 +89,7 @@ These portable checks cover packaging/holds and a separate Python SPEC, **not a 
 
 `portable.yml` exports `KINFX_HOLD_CSC` (the installed Framework `csc.exe`) and `KINFX_HOLD_SCRATCH` (a scratch folder) on the Windows matrix, so `FrameworkBehaviorHoldTests` really compiles its 16 extracted entry matrices instead of skipping. Locally, point the same two variables at that compiler and an empty folder; `scripts/offline.py verify` removes them on purpose.
 
-Filesystem failure logs go through `LogExport.Reason`: the failure class (`access denied`, `I/O error`, or the exception type) replaces `ex.Message`, which embeds the operator's full path and would land in the daily log. No vendor assemblies or compiled trading binaries are provided. A source-copy SIM TEST installer exists; there is no signed/reviewed general release.
+Filesystem failure logs go through `LogExport.Reason`: the failure class (`access denied`, `I/O error`, or the exception type) replaces `ex.Message`, which embeds the operator's full path and would land in the daily log. UI and unlock paths that must keep a validation or provider sentence use `LogExport.Detail`, which strips only the I/O cases. One engine-span caller still formats the exception text (`PersistLock`): changing it moves the engine-guard hash, so it waits for engine acceptance. No vendor assemblies or compiled trading binaries are provided. A source-copy SIM TEST installer exists; there is no signed/reviewed general release.
 
 [Build](BUILD.md) · [Testing / redacted reports](COMMUNITY-TESTING.md) · [Contribution workflow](../CONTRIBUTING.md) · [Do NOT do these](DO-NOT-DO.md) · [Safety hold](SAFETY-HOLD.md) · [Simulator plan (historical plan, not authorization)](SIM-TEST-PLAN.md) · [Roadmap](ROADMAP.md).
 
