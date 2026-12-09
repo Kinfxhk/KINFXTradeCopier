@@ -22,6 +22,15 @@ BANNED_LINES = (
     '"PERSISTENCE ERROR — entries paused, restart blocked until reviewed: "+ex.Message',
     '"Restore failed — Start blocked: "+ex.Message',
     'PositionConsistency.NotSaved,ex.Message',
+    # Second re-audit: the unlock/latch and UI-action paths could carry the same file path, and the
+    # generic catch classified the latch failure as Error, which also sent an email.
+    'Log("Refresh error: "+ex.Message)',
+    'Log("UI action failed: "+ex.Message)',
+    'Log("Unlock refused: "+row.Name+": "+ex.Message)',
+    'Log("Unlock refused: "+ex.Message)',
+    'Log("Account sync error: "+ex.Message)',
+    'Log("Auto re-follow error: "+ex.Message)',
+    'Log(r.Name+": "+ex.Message)',
 )
 
 
@@ -37,6 +46,11 @@ class FilesystemLogPrivacy(unittest.TestCase):
         self.assertIn('public static string Reason(Exception ex)', self.text)
         self.assertIn('if (ex is UnauthorizedAccessException) return "access denied";', self.text)
         self.assertIn('if (ex is IOException) return "I/O error";', self.text)
+        self.assertGreaterEqual(self.text.count('LogExport.Detail(ex)'), 7,
+                                'I/O-safe detail must cover the UI-action and unlock logs')
+        # The latch file must block Start in place instead of reaching Command's Error catch (email + path).
+        self.assertIn('latchesUnreadable=true;Log("PERSISTENCE ERROR — risk latches unreadable, Start blocked: "+LogExport.Reason(ex));', self.text)
+        self.assertIn('latchesUnreadable=false;MergeLatches();if(latchesUnreadable)return;', self.text)
 
     def test_helper_sits_in_the_pure_region_not_the_engine_span(self):
         pure_end = self.text.index('// END KINFX PURE')

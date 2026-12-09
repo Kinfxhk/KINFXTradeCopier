@@ -90,7 +90,7 @@ python -B -m unittest discover -s tests -p 'test_*.py' -v
 
 `portable.yml` 在 Windows matrix 設定 `KINFX_HOLD_CSC`（已安裝的 Framework `csc.exe`）與 `KINFX_HOLD_SCRATCH`（暫存資料夾），令 `FrameworkBehaviorHoldTests` 真正編譯那 16 組抽取出的入口矩陣，而非一直略過。本機相同：把這兩個變數指向編譯器與空資料夾即可；`scripts/offline.py verify` 會刻意移除它們。
 
-檔案系統錯誤日誌改用 `LogExport.Reason`：以失敗類別（`access denied`、`I/O error` 或例外類型）取代 `ex.Message`，因為後者內含操作者的完整路徑，會寫入每日日誌。本 repo 不提供廠商 DLL 或已編譯交易程式。有複製源碼的 SIM TEST 安裝腳本，但沒有簽署／已覆核的一般發佈版。
+檔案系統錯誤日誌改用 `LogExport.Reason`：以失敗類別（`access denied`、`I/O error` 或例外類型）取代 `ex.Message`，因為後者內含操作者的完整路徑，會寫入每日日誌。需要保留驗證或券商訊息的 UI／解鎖路徑改用 `LogExport.Detail`，只會過濾 I/O 類別。引擎區間仍有一處格式化例外文字（`PersistLock`）：改動會令 engine-guard hash 改變，須留待引擎驗收處理。本 repo 不提供廠商 DLL 或已編譯交易程式。有複製源碼的 SIM TEST 安裝腳本，但沒有簽署／已覆核的一般發佈版。
 
 [建置](BUILD.md) · [測試／遮蓋敏感資料的報告](COMMUNITY-TESTING.md) · [貢獻流程](../CONTRIBUTING.md) · [請勿執行的操作](DO-NOT-DO.md) · [安全封鎖](SAFETY-HOLD.md) · [模擬計劃（歷史計劃，不代表授權）](SIM-TEST-PLAN.md) · [路線圖](ROADMAP.md)。
 
