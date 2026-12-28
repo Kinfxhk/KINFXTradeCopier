@@ -7,11 +7,16 @@
 
 **中文** · [English](README.en.md) · [日本語](README.ja.md) · [한국어](README.ko.md)
 
-> ⚠️ **預設版已停用交易。Funded／實盤帳戶：禁止使用。** 本項目是源碼 alpha，**目前源碼尚未驗收**。主動選用的 SIM TEST 版會向 Simulator／Playback 及您確認為模擬的帳戶發送訂單，但此能力不是安全驗收。
+> ⚠️ **預設版已停用交易（包含 Simulator／Playback 及所有外部帳戶）。Funded／實盤帳戶：嚴格禁止使用。** 本項目是源碼 alpha，**目前源碼尚未驗收**。主動選用的 SIM TEST 版並未驗收，會向 Simulator／Playback 及您按名稱確認為模擬的帳戶發送訂單；此確認**不是** provider 驗證，亦**不是**可靠的實盤隔離（詳見 [安全封鎖](docs/SAFETY-HOLD.md)）。
 
 ## 風險與免責聲明
 
-作者及貢獻者對使用本軟件所造成的任何後果或損失**概不負責**。本軟件**只建議用於 Demo／模擬（Sim）**，**不建議**用於實盤或真實資金帳戶。此為實驗性質的社群 alpha，**並非投資意見**。
+作者及貢獻者對使用本軟件所造成的任何後果或損失**概不負責**。**所有版本均嚴格禁止用於 Funded、實盤或真實資金帳戶**；本項目屬未驗收的實驗性質社群 alpha，僅供 Demo／模擬研究及測試，**並非投資意見**。
+
+| 版本 | 執行狀態與風險邊界 |
+|---|---|
+| **預設源碼版**（未定義 `KINFX_SIM_TEST`） | **全面安全封鎖。** `Start`、`Flatten` 及儀表板執行指令會封鎖**所有**外部 NinjaTrader 帳戶，包括 Simulator、Playback、考核、Funded 及實盤帳戶。 |
+| **特殊 `SIM TEST` 版**（已定義 `KINFX_SIM_TEST`） | **未經接受／未經驗證。** 會對 Simulator／Playback 及操作員在 `sim-allow.txt`（或風險警告）按名稱手動確認的帳戶解除封鎖。人工名稱確認**不是** provider 驗證，亦**不是**可靠的實盤隔離：誤列或誤確認的名稱可能向 Funded 或實盤帳戶發送訂單。**嚴格禁止用於 Funded／實盤帳戶。** 詳見 [安全封鎖](docs/SAFETY-HOLD.md)。 |
 
 <!-- QUICKSTART:START -->
 ## 可以用嗎？
@@ -20,7 +25,7 @@
 |---|---|
 | **Demo／模擬帳戶** | 🟡 **測試中，尚未驗收。** 完成度約 **83%**（加權歷史檢查清單，並非發佈就緒百分比）。 |
 | **Prop Firm 模擬／考核帳戶** | 🟡 **測試中，尚未驗收。** 完成度約 **75%**（同一歷史檢查清單）。已在真實 NinjaTrader 8.1.8.3 以 1 個模擬主帳戶及最多 11 個操作員確認的模擬考核帳戶（Lucid、Tradeify）測試 MNQ；此非發佈驗收，亦非公司規則認證。 |
-| **Funded／實盤帳戶** | ⛔ **禁止使用。** |
+| **Funded／實盤帳戶** | ⛔ **嚴格禁止使用。** |
 <!-- QUICKSTART:END -->
 
 ## 介面導覽
@@ -205,7 +210,7 @@ Prop firm    ██████████████████████�
 
 ## 更多
 
-[開發者與狀態詳情](docs/DEVELOPERS.zh-HK.md) · [請勿執行的操作](docs/DO-NOT-DO.md) · [已知問題](docs/KNOWN-ISSUES.md) · [測試矩陣](docs/TEST-MATRIX.md) · [路線圖](docs/ROADMAP.md) · [參與貢獻](CONTRIBUTING.md) · [安全](SECURITY.md)
+[開發者與狀態詳情](docs/DEVELOPERS.zh-HK.md) · [安全封鎖](docs/SAFETY-HOLD.md) · [請勿執行的操作](docs/DO-NOT-DO.md) · [已知問題](docs/KNOWN-ISSUES.md) · [測試矩陣](docs/TEST-MATRIX.md) · [路線圖](docs/ROADMAP.md) · [參與貢獻](CONTRIBUTING.md) · [安全](SECURITY.md)
 
 開發者：可攜檢查（`python -B -m unittest discover -s tests -p 'test_*.py' -v`）涵蓋打包，以及另一套 Python SPEC 研究。SPEC 不是 C# 引擎實作；這些檢查不會運行跟單程式、券商或真實訂單。
 

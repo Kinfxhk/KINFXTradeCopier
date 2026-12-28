@@ -4,11 +4,16 @@ NinjaTrader 8 で、1 つのリーダー口座の取引を複数のフォロワ�
 
 [中文](README.md) · [English](README.en.md) · **日本語** · [한국어](README.ko.md)
 
-> ⚠️ **既定ビルドでは取引が無効です。Funded／ライブ口座：使用禁止。** これはソース alpha であり、**現在のソースは受け入れられていません**。任意で使う SIM TEST ビルドは Simulator／Playback 口座と、あなたがシミュレーションだと確認した口座へ注文を送ります。その能力は安全受入ではありません。
+> ⚠️ **既定ビルドでは取引が無効です（Simulator／Playback を含む全外部口座を遮断）。Funded／ライブ口座：厳禁（使用禁止）。** これはソース alpha であり、**現在のソースは受け入れられていません**。任意で使う SIM TEST ビルドは未受入であり、Simulator／Playback 口座と、あなたが口座名で手動確認した模擬口座へ注文を送ります。この確認は provider の検証ではなく、信頼できるライブ口座の隔離でもありません（詳細は [安全ホールド](docs/SAFETY-HOLD.md)）。
 
 ## リスクと免責
 
-作者および貢献者は、本ソフトウェアの使用によって生じるいかなる結果または損失についても**責任を負いません**。**推奨するのは Demo／Sim のみ**であり、ライブ口座や実資金の口座は**推奨しません**。これは実験的なコミュニティ alpha であり、**投資助言ではありません**。
+作者および貢献者は、本ソフトウェアの使用によって生じるいかなる結果または損失についても**責任を負いません**。**どのビルドであっても、Funded 口座・ライブ口座・実資金口座での使用は厳禁（使用禁止）です。** 本リポジトリは未受入の実験的コミュニティ alpha であり、Demo／Sim の研究およびテスト用途のみを対象とし、**投資助言ではありません**。
+
+| ビルド | 実行状態とリスク境界 |
+|---|---|
+| **既定ソースビルド**（`KINFX_SIM_TEST` 未定義） | **全面的な安全ホールド。** `Start`、`Flatten`、およびダッシュボードの実行コマンドは、Simulator、Playback、評価口座、Funded 口座、ライブ口座を含む**すべての**外部 NinjaTrader 口座を遮断します。 |
+| **特殊 `SIM TEST` ビルド**（`KINFX_SIM_TEST` 定義済み） | **未受入／未検証。** Simulator／Playback と、操作者が `sim-allow.txt`（またはリスク警告）で口座名により手動確認した口座に対してホールドを解除します。手動の口座名確認は provider の検証ではなく、信頼できるライブ口座の隔離でもありません。誤った登録や確認により Funded／ライブ口座へ注文が送信される危険があります。**Funded／ライブ口座での使用は厳禁です。** 詳細は [安全ホールド](docs/SAFETY-HOLD.md)。 |
 
 <!-- QUICKSTART:START -->
 ## 使えますか？
@@ -17,7 +22,7 @@ NinjaTrader 8 で、1 つのリーダー口座の取引を複数のフォロワ�
 |---|---|
 | **Demo／シミュレーター口座** | 🟡 **テスト中、未受入。** 完了度は約 **83%**（加重した過去のチェックリストであり、リリース準備の割合ではありません）。 |
 | **Prop Firm のシミュレーション／評価口座** | 🟡 **テスト中、未受入。** 完了度は約 **75%**（同じ過去のチェックリスト）。実機 NinjaTrader 8.1.8.3 で、シミュレーターのリーダー 1 と、操作者が確認したシミュレーション評価口座最大 11（Lucid、Tradeify）を使い MNQ で実行しました。リリース受入でも、ファームのルール認証でもありません。 |
-| **Funded／ライブ口座** | ⛔ **禁止。** |
+| **Funded／ライブ口座** | ⛔ **厳禁（使用禁止）。** |
 <!-- QUICKSTART:END -->
 
 ## 画面ガイド
@@ -202,7 +207,7 @@ Prop firm    ██████████████████████�
 
 ## 関連
 
-[開発者向け（English）](docs/DEVELOPERS.md) · [開發者（中文）](docs/DEVELOPERS.zh-HK.md) · [禁止事項](docs/DO-NOT-DO.md) · [既知の問題](docs/KNOWN-ISSUES.md) · [テスト行列](docs/TEST-MATRIX.md) · [ロードマップ](docs/ROADMAP.md) · [貢献](CONTRIBUTING.md) · [セキュリティ](SECURITY.md)
+[開発者向け（English）](docs/DEVELOPERS.md) · [開發者（中文）](docs/DEVELOPERS.zh-HK.md) · [安全ホールド](docs/SAFETY-HOLD.md) · [禁止事項](docs/DO-NOT-DO.md) · [既知の問題](docs/KNOWN-ISSUES.md) · [テスト行列](docs/TEST-MATRIX.md) · [ロードマップ](docs/ROADMAP.md) · [貢献](CONTRIBUTING.md) · [セキュリティ](SECURITY.md)
 
 開発者向け：ポータブル検査（`python -B -m unittest discover -s tests -p 'test_*.py' -v`）はパッケージングと、別の Python SPEC 研究を対象にします。SPEC は C# エンジン実装ではありません。これらの検査は copier、証券会社、実際の注文を実行しません。
 

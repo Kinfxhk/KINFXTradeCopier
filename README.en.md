@@ -4,11 +4,16 @@ Copy trades from one NinjaTrader 8 leader account to many follower accounts (dem
 
 [中文](README.md) · **English** · [日本語](README.ja.md) · [한국어](README.ko.md)
 
-> ⚠️ **TRADING DISABLED in the default build. Funded and live accounts: do not use.** This is a source alpha; the **current source is not accepted**. The opt-in SIM TEST build sends orders to Simulator / Playback accounts and to accounts you confirmed as simulated; that capability is not safety acceptance.
+> ⚠️ **TRADING DISABLED in the default build (all external accounts, including Simulator / Playback). Funded and live accounts: strictly prohibited.** This is a source alpha; the **current source is not accepted**. The opt-in SIM TEST build is unaccepted and sends orders to Simulator / Playback accounts and to accounts you manually confirmed by name as simulated; that confirmation is **not** provider verification and **not** reliable live-account isolation (see [Safety hold](docs/SAFETY-HOLD.md)).
 
 ## Risk and disclaimer
 
-Authors and contributors take **no responsibility** for any consequence or loss from using this software. It is **recommended for Demo / Sim only**, and **not recommended** for live or real-money accounts. This is an experimental community alpha and is **not investment advice**.
+Authors and contributors take **no responsibility** for any consequence or loss from using this software. **Funded, live, and real-money accounts are strictly prohibited** in every build; this repository is an unaccepted experimental community alpha for Demo / Sim study and testing only, and is **not investment advice**.
+
+| Build | Execution status & risk boundary |
+|---|---|
+| **Default source build** (`KINFX_SIM_TEST` undefined) | **Full production hold.** `Start`, `Flatten`, and dashboard execution commands are blocked for **all** external NinjaTrader accounts, including Simulator, Playback, evaluation, funded, and live accounts. |
+| **Special `SIM TEST` build** (`KINFX_SIM_TEST` defined) | **Not accepted / not verified.** Lifts the hold for Simulator / Playback and for accounts manually confirmed by name in `sim-allow.txt` (or the risk prompt). Operator name confirmation is **not** provider verification and **not** reliable live-account isolation: a wrong entry can send orders to a funded or live account. **Strictly prohibited on funded / live accounts.** See [Safety hold](docs/SAFETY-HOLD.md). |
 
 <!-- QUICKSTART:START -->
 ## Can I use it?
@@ -17,7 +22,7 @@ Authors and contributors take **no responsibility** for any consequence or loss 
 |---|---|
 | **Demo / Simulator accounts** | 🟡 **Testing, not accepted.** About **83%** done (weighted historical checklist, not a release-readiness percentage). |
 | **Prop-firm simulated / evaluation accounts** | 🟡 **Testing, not accepted.** About **75%** done (same historical checklist). Run on real NinjaTrader 8.1.8.3 with 1 simulator leader and up to 11 operator-attested simulated evaluation accounts (Lucid, Tradeify) on MNQ; this is not release acceptance or firm-rule certification. |
-| **Funded or live accounts** | ⛔ **No.** |
+| **Funded or live accounts** | ⛔ **Strictly prohibited.** |
 <!-- QUICKSTART:END -->
 
 ## Interface tour
@@ -202,7 +207,7 @@ Trouble? Open an [issue](https://github.com/Kinfxhk/KINFXTradeCopier/issues) wit
 
 ## More
 
-[Developer and status details](docs/DEVELOPERS.md) · [Do NOT do these](docs/DO-NOT-DO.md) · [Known issues](docs/KNOWN-ISSUES.md) · [Test matrix](docs/TEST-MATRIX.md) · [Roadmap](docs/ROADMAP.md) · [Contributing](CONTRIBUTING.md) · [Security](SECURITY.md)
+[Developer and status details](docs/DEVELOPERS.md) · [Safety hold](docs/SAFETY-HOLD.md) · [Do NOT do these](docs/DO-NOT-DO.md) · [Known issues](docs/KNOWN-ISSUES.md) · [Test matrix](docs/TEST-MATRIX.md) · [Roadmap](docs/ROADMAP.md) · [Contributing](CONTRIBUTING.md) · [Security](SECURITY.md)
 
 Developers: the portable checks (`python -B -m unittest discover -s tests -p 'test_*.py' -v`) cover packaging and a separate Python SPEC research; the SPEC is not a C# engine implementation and these checks do not run the copier, a broker or real orders.
 
