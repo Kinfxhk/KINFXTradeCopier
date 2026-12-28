@@ -4,11 +4,16 @@ NinjaTrader 8에서 리더 계좌 하나의 거래를 여러 팔로워 계좌(De
 
 [中文](README.md) · [English](README.en.md) · [日本語](README.ja.md) · **한국어**
 
-> ⚠️ **기본 빌드에서는 거래가 비활성화되어 있습니다. Funded／실계좌: 사용 금지.** 이것은 소스 alpha이며, **현재 소스는 수용되지 않았습니다.** 선택적으로 사용하는 SIM TEST 빌드는 Simulator／Playback 계좌와 사용자가 시뮬레이션으로 확인한 계좌로 주문을 보냅니다. 그 능력은 안전 수용이 아닙니다.
+> ⚠️ **기본 빌드에서는 거래가 비활성화되어 있습니다(Simulator／Playback 포함 모든 외부 계좌 차단). Funded／실계좌: 엄격히 사용 금지.** 이것은 소스 alpha이며, **현재 소스는 수용되지 않았습니다.** 선택적으로 사용하는 SIM TEST 빌드는 미수용 상태이며, Simulator／Playback 계좌와 사용자가 계좌 이름으로 수동 확인한 시뮬레이션 계좌로 주문을 보냅니다. 이 확인은 provider 검증이 아니며 신뢰할 수 있는 실계좌 격리도 아닙니다(자세히 보기: [안전 보류](docs/SAFETY-HOLD.md)).
 
 ## 위험 및 면책
 
-작성자와 기여자는 이 소프트웨어 사용으로 생기는 어떠한 결과나 손실에 대해서도 **책임을 지지 않습니다**. **Demo／Sim 전용으로만 권장**하며, 실거래 계좌나 실제 자금 계좌에는 **권장하지 않습니다**. 실험적인 커뮤니티 alpha이며, **투자 자문이 아닙니다**.
+작성자와 기여자는 이 소프트웨어 사용으로 생기는 어떠한 결과나 손실에 대해서도 **책임을 지지 않습니다**. **모든 빌드에서 Funded 계좌, 실계좌, 실제 자금 계좌의 사용은 엄격히 금지됩니다.** 이 저장소는 미수용 상태의 실험적 커뮤니티 alpha로서 Demo／Sim 연구 및 테스트 전용이며, **투자 자문이 아닙니다**.
+
+| 빌드 | 실행 상태 및 위험 경계 |
+|---|---|
+| **기본 소스 빌드**(`KINFX_SIM_TEST` 미정의) | **전면 안전 보류.** `Start`, `Flatten` 및 대시보드 실행 명령은 Simulator, Playback, 평가 계좌, Funded 계좌, 실계좌를 포함한 **모든** 외부 NinjaTrader 계좌를 차단합니다. |
+| **특수 `SIM TEST` 빌드**(`KINFX_SIM_TEST` 정의됨) | **미수용／미검증.** Simulator／Playback 및 운영자가 `sim-allow.txt`(또는 위험 경고)에서 계좌 이름으로 수동 확인한 계좌에 대해 보류를 해제합니다. 수동 계좌 이름 확인은 provider 검증이 아니며 신뢰할 수 있는 실계좌 격리도 아닙니다. 잘못된 항목이나 오인으로 인해 Funded／실계좌로 주문이 전송될 수 있습니다. **Funded／실계좌 사용은 엄격히 금지됩니다.** 자세히 보기: [안전 보류](docs/SAFETY-HOLD.md). |
 
 <!-- QUICKSTART:START -->
 ## 사용할 수 있습니까?
@@ -17,7 +22,7 @@ NinjaTrader 8에서 리더 계좌 하나의 거래를 여러 팔로워 계좌(De
 |---|---|
 | **Demo／시뮬레이터 계좌** | 🟡 **테스트 중, 미수용.** 완료도는 약 **83%**입니다(가중된 과거 체크리스트이며, 릴리스 준비 비율이 아닙니다). |
 | **Prop Firm 시뮬레이션／평가 계좌** | 🟡 **테스트 중, 미수용.** 완료도는 약 **75%**입니다(같은 과거 체크리스트). 실제 NinjaTrader 8.1.8.3에서 시뮬레이터 리더 1개와 운영자가 확인한 시뮬레이션 평가 계좌 최대 11개(Lucid, Tradeify)로 MNQ를 실행했습니다. 릴리스 수용도, 업체 규칙 인증도 아닙니다. |
-| **Funded／실계좌** | ⛔ **금지.** |
+| **Funded／실계좌** | ⛔ **엄격히 사용 금지.** |
 <!-- QUICKSTART:END -->
 
 ## 화면 안내
@@ -202,7 +207,7 @@ Prop firm    ██████████████████████�
 
 ## 더 보기
 
-[개발자 (English)](docs/DEVELOPERS.md) · [開發者（中文）](docs/DEVELOPERS.zh-HK.md) · [하지 말 것](docs/DO-NOT-DO.md) · [알려진 문제](docs/KNOWN-ISSUES.md) · [테스트 행렬](docs/TEST-MATRIX.md) · [로드맵](docs/ROADMAP.md) · [기여](CONTRIBUTING.md) · [보안](SECURITY.md)
+[개발자 (English)](docs/DEVELOPERS.md) · [開發者（中文）](docs/DEVELOPERS.zh-HK.md) · [안전 보류](docs/SAFETY-HOLD.md) · [하지 말 것](docs/DO-NOT-DO.md) · [알려진 문제](docs/KNOWN-ISSUES.md) · [테스트 행렬](docs/TEST-MATRIX.md) · [로드맵](docs/ROADMAP.md) · [기여](CONTRIBUTING.md) · [보안](SECURITY.md)
 
 개발자: 이식 가능한 검사(`python -B -m unittest discover -s tests -p 'test_*.py' -v`)는 패키징과 별도의 Python SPEC 연구를 다룹니다. SPEC은 C# 엔진 구현이 아닙니다. 이 검사는 copier, 증권사, 실제 주문을 실행하지 않습니다.
 
