@@ -58,6 +58,13 @@ class FilesystemLogPrivacy(unittest.TestCase):
         self.assertLess(self.text.index('public static class LogExport'), pure_end)
         self.assertNotIn('LogExport.Reason', self.text[pure_end:engine_end])
 
+    def test_export_filters_before_masking_and_accounts_for_removed_rows(self):
+        code = self.text.split('void ExportLogFile()', 1)[1].split('string NotifyPath', 1)[0]
+        self.assertIn('dashboard.FilteredLog', code)
+        self.assertIn('Concat(saved.Keys)', code)
+        self.assertIn('LogExport.Mask(l.Text,names)', code)
+        self.assertNotIn('Append(l.Text)', code)
+
     def test_reason_words_are_translated(self):
         rows = json.loads(STRINGS.read_text(encoding='utf-8'))
         by_english = {row['en']: row for row in rows}

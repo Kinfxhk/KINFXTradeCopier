@@ -23,7 +23,13 @@ class StandardBuild(unittest.TestCase):
         start = text[text.index('        void Start()\n'):text.index('        void Follow(AccountRow')]
         self.assertLess(start.index('TryCommitAndPersist(out error)'), start.index('engine.Start('))
         self.assertIn('if(demo)return;', text[text.index('void Send(string c)'):][:160])
+        self.assertIn('engine.FlattenManagedFollowers(mode,include)', text)
+        self.assertIn('engine.FlattenSelected(targets,inst,mode,include)', text)
         self.assertNotIn('dashboard.Rows.ToArray()', text)
+        self.assertIn('engine.AcknowledgeFlattenConfirmed(item.AccountKey)', text)
+        self.assertIn('engine.AcknowledgeFlattenAbandoned(item.AccountKey)', text)
+        self.assertNotIn('MessageBox.Show', text)
+        self.assertIn('System.Media.SystemSounds.Exclamation.Play()', text)
         self.assertIn('ExecutionMode mode', engine)
 
     def test_compiler_and_runtime_stay_isolated(self):

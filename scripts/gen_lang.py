@@ -50,6 +50,8 @@ def validate(rows):
         if r['en'] in seen:
             raise SystemExit('duplicate key: ' + r['en'][:60])
         seen.add(r['en'])
+        if re.search('[嘅咗唔係冇啲]', r['zh']):
+            raise SystemExit('use written Traditional Chinese: ' + r['en'][:60])
         for lang in ('zh', 'ja', 'ko'):
             if not r[lang].strip():
                 raise SystemExit('empty %s: %s' % (lang, r['en'][:60]))
@@ -67,9 +69,6 @@ def render(rows):
 
 def main():
     rows = json.loads(DATA.read_text(encoding='utf-8'))
-    # Work-package additions (i18n/strings.wp1.json ...) are merged after the main table; a duplicate English key is an error.
-    for extra in sorted(DATA.parent.glob('strings.wp*.json')):
-        rows += json.loads(extra.read_text(encoding='utf-8'))
     validate(rows)
     block = render(rows)
     raw = SRC.read_bytes()

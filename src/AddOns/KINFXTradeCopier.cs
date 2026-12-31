@@ -20,6 +20,7 @@ using NinjaTrader.Gui;
 using NinjaTrader.Gui.Tools;
 namespace NinjaTrader.NinjaScript.AddOns.Kinfx
 {
+    using static ControlFactory;
 // BEGIN KINFX PURE
     public sealed class ExecutionMode
     {
@@ -78,7 +79,7 @@ namespace NinjaTrader.NinjaScript.AddOns.Kinfx
             if(referenceLots>0)
             {
                 var plan=SizingPolicy.PlanEntry(referenceLots,s);
-                if(plan.Reason.Length>0)notes.Add(plan.Reason);
+                if(plan.Reason.Length>0)notes.Add(Lang.Show(plan.Reason));
             }
             return string.Join("; ",notes);
         }
@@ -852,9 +853,9 @@ namespace NinjaTrader.NinjaScript.AddOns.Kinfx
                 var plan=SizingPolicy.PlanEntry(sampleLeaderQty,f.Settings,f.OwnedAbs,f.PendingEntries);
                 int q=plan.Quantity;
                 string ratioText=f.Ratio.ToString("R",System.Globalization.CultureInfo.InvariantCulture);
-                if(f.Settings.SizingMode=="Fixed")sb.Append(name+"  Fixed "+f.Settings.FixedQuantity+" → "+q);
+                if(f.Settings.SizingMode=="Fixed")sb.Append(name+"  "+Lang.T("Fixed")+" "+f.Settings.FixedQuantity+" → "+q);
                 else sb.Append(Lang.F(q==1?"  {0}  ratio {1}  → {2} lot when the leader trades {3}":"  {0}  ratio {1}  → {2} lots when the leader trades {3}",name,ratioText,q,sampleLeaderQty));
-                if(plan.Reason.Length>0)sb.Append(" — ").Append(plan.Reason);
+                if(plan.Reason.Length>0)sb.Append(" — ").Append(Lang.Show(plan.Reason));
                 if(q==0)sb.Append(" ").Append(Lang.T("(would NOT copy)"));
                 sb.Append("\n");
             }
@@ -1128,7 +1129,8 @@ namespace NinjaTrader.NinjaScript.AddOns.Kinfx
         public sealed class Settings
         {
             public bool EmailEnabled,SoundEnabled;
-            public int CooldownMinutes=10;
+            public int CooldownSeconds=600;
+            public int CooldownMinutes {get{return CooldownSeconds/60;}set{CooldownSeconds=value*60;}}
             public string To="";
             public readonly HashSet<string> On=new HashSet<string>(StringComparer.Ordinal);
             public bool Enabled{get{return EmailEnabled&&IsAddress(To)&&On.Count>0;}}
@@ -1151,6 +1153,7 @@ namespace NinjaTrader.NinjaScript.AddOns.Kinfx
                 int minutes;
                 if(key=="email")s.EmailEnabled=val=="1";
                 else if(key=="sound")s.SoundEnabled=val=="1";
+                else if(key=="seconds"&&int.TryParse(val,NumberStyles.None,CultureInfo.InvariantCulture,out minutes)&&minutes<=86400)s.CooldownSeconds=minutes;
                 else if(key=="cooldown"&&int.TryParse(val,NumberStyles.None,CultureInfo.InvariantCulture,out minutes)&&minutes<=1440)s.CooldownMinutes=minutes;
                 else if(key=="to"){s.To=IsAddress(val)?val:"";}
                 else if(key=="on"){anyOn=true;if(Array.IndexOf(Kinds,val)>=0)on.Add(val);}
@@ -1165,7 +1168,7 @@ namespace NinjaTrader.NinjaScript.AddOns.Kinfx
             if(s!=null)
             {
                 list.Add("email="+(s.EmailEnabled?"1":"0"));list.Add("sound="+(s.SoundEnabled?"1":"0"));
-                list.Add("cooldown="+s.CooldownMinutes.ToString(CultureInfo.InvariantCulture));
+                list.Add("seconds="+s.CooldownSeconds.ToString(CultureInfo.InvariantCulture));
             }
             list.Add("to="+(s==null?"":s.To));
             if(s==null||s.On.Count==0)list.Add("none=");
@@ -1195,7 +1198,7 @@ namespace NinjaTrader.NinjaScript.AddOns.Kinfx
             readonly Queue<DateTime> sent=new Queue<DateTime>();
             public int Suppressed;
             public const int PerHour=20;
-            public bool Allow(string kind,string account,DateTime now,int cooldownMinutes=10)
+            public bool Allow(string kind,string account,DateTime now,double cooldownMinutes=10)
             {
                 while(sent.Count>0&&now-sent.Peek()>=TimeSpan.FromHours(1))sent.Dequeue();
                 string key=kind+"|"+(account??"");DateTime prev;
@@ -1209,7 +1212,7 @@ namespace NinjaTrader.NinjaScript.AddOns.Kinfx
         {
             if(s==null||!s.Enabled||limiter==null)return null;
             string kind=KindOf(line);if(kind==null||!s.On.Contains(kind))return null;
-            if(!limiter.Allow(kind,line.Account,now,s.CooldownMinutes))return null;
+            if(!limiter.Allow(kind,line.Account,now,s.CooldownSeconds/60d))return null;
             int skipped=limiter.Suppressed;limiter.Suppressed=0;
             string text=LogExport.Mask(line.Text,accountNames);
             string subject="KINFX Trade Copier: "+Label(kind);
@@ -1713,8 +1716,8 @@ namespace NinjaTrader.NinjaScript.AddOns.Kinfx
             t["Flatten this account only"] = new[] { "僅平倉此帳戶", "この口座のみ全決済", "이 계좌만 청산" };
             t["Flatten ONE account (confirmation names it). Not the same as OFF: OFF keeps the position, Flat closes it."] = new[] { "僅平倉「一個」帳戶（確認視窗會列出帳戶名稱）。與 OFF 不同：OFF 保留持倉，平倉則會平掉持倉。", "1 つの口座のみ全決済（確認画面に口座名が表示される）。OFF とは異なる：OFF はポジションを維持し、全決済はポジションを決済する。", "계좌 하나만 청산 (확인 창에 계좌 이름 표시). OFF와 다름: OFF는 포지션을 유지하고 청산은 포지션을 닫습니다." };
             t[" · green / amber / red / off"] = new[] { " · 綠 / 琥珀 / 紅 / 關閉", " · 緑 / 琥珀 / 赤 / オフ", " · 녹색 / 주황 / 빨강 / 끔" };
-            t["Tgt"] = new[] { "Tgt", "Tgt", "Tgt" };
-            t["DLL"] = new[] { "DLL", "DLL", "DLL" };
+            t["Tgt"] = new[] { "目標", "目標", "목표" };
+            t["DLL"] = new[] { "每日虧損上限", "日次損失上限", "일일 손실 한도" };
             t["Qty"] = new[] { "數量", "数量", "수량" };
             t["Bal"] = new[] { "餘額", "残高", "잔고" };
             t["DEMO · NO TRADES"] = new[] { "示範 · 無交易", "デモ · 取引なし", "데모 · 거래 없음" };
@@ -1775,7 +1778,7 @@ namespace NinjaTrader.NinjaScript.AddOns.Kinfx
             t["Signed position"] = new[] { "帶正負號的持倉", "符号付きポジション", "부호 있는 포지션" };
             t["Connection status"] = new[] { "連線狀態", "接続ステータス", "연결 상태" };
             t["St"] = new[] { "狀態", "状態", "상태" };
-            t["Status"] = new[] { "狀態", "ステータス", "상태" };
+            t["Status"] = new[] { "狀態", "状態", "상태" };
             t["Copier / risk state"] = new[] { "跟單 / 風控狀態", "コピー / リスク状態", "복사 / 리스크 상태" };
             t["Preset"] = new[] { "預設組合", "プリセット", "프리셋" };
             t["Editable firm template"] = new[] { "可編輯的券商範本", "編集可能なファーム用テンプレート", "편집 가능한 펌 템플릿" };
@@ -1797,9 +1800,9 @@ namespace NinjaTrader.NinjaScript.AddOns.Kinfx
             t["Mixed CCY"] = new[] { "混合 CCY", "CCY 混在", "CCY 혼합" };
             t["Error — guarded pause; verify exposure manually"] = new[] { "錯誤 — 保護性暫停；請手動確認持倉風險", "エラー — ガード付き一時停止。エクスポージャーを手動で確認してください", "오류 — 보호 일시정지; 노출 포지션을 수동으로 확인하세요" };
             t["Already managing a session. Stop while flat first."] = new[] { "已在管理一個工作階段。請先於持倉歸零後停止。", "すでにセッションを管理中。先にフラット後に停止してください。", "이미 세션을 관리 중입니다. 먼저 청산 후 중지하세요." };
-            t["Start refused: select unlocked, valid followers."] = new[] { "已拒絕開始：請選取未鎖定且有效的跟單帳戶。", "開始を拒否: ロックされていない有効なフォロワーを選択してください。", "시작 거부: 잠기지 않은 유효한 팔로워를 선택하세요." };
-            t["Start refused: all selected accounts must be connected."] = new[] { "已拒絕開始：所有已選帳戶都必須已連線。", "開始を拒否: 選択したすべての口座が接続されている必要があります。", "시작 거부: 선택한 모든 계좌가 연결되어 있어야 합니다." };
-            t["Start refused: another copier window owns one of these accounts."] = new[] { "已拒絕開始：另一個跟單視窗正在管理其中一個帳戶。", "開始を拒否: 別のコピーウィンドウがこれらの口座の1つを管理しています。", "시작 거부: 다른 복사 창이 이 계좌 중 하나를 관리하고 있습니다." };
+            t["Start refused: select unlocked, valid followers."] = new[] { "請選擇未鎖定且設定有效的跟單帳戶。", "ロックされていない有効なフォロワーを選択してください。", "잠금이 해제된 유효한 팔로워 계좌를 선택하세요." };
+            t["Start refused: all selected accounts must be connected."] = new[] { "所有所選帳戶均須已連線。", "選択した全口座を接続してください。", "선택한 모든 계좌가 연결되어 있어야 합니다." };
+            t["Start refused: another copier window owns one of these accounts."] = new[] { "另一個跟單視窗正在管理其中一個帳戶。", "別のコピー画面が対象口座を管理しています。", "다른 복사 창에서 선택한 계좌 중 하나를 관리하고 있습니다." };
             t["Start superseded by guard"] = new[] { "開始已被防護取代", "開始はガードにより置き換えられました", "시작이 가드에 의해 대체됨" };
             t["Ambiguous provider order identity / transition — no catch-up, manual recovery required"] = new[] { "供應端委託單身分／狀態轉換不明確 — 不補單，需人工處理", "プロバイダーの注文識別／遷移が曖昧 — キャッチアップなし、手動での復旧が必要", "제공자 주문 식별/전환이 모호함 — 캐치업 없음, 수동 복구 필요" };
             t["Invalid / unsupported leader order — entries blocked"] = new[] { "無效／不支援的主帳戶委託單 — 已封鎖進場", "無効／未対応のリーダー注文 — エントリーをブロック", "유효하지 않거나 지원되지 않는 리더 주문 — 진입 차단" };
@@ -1858,7 +1861,7 @@ namespace NinjaTrader.NinjaScript.AddOns.Kinfx
             t["Invalid finite settings or risk-latched follower. Review Settings / confirmed reset."] = new[] { "有限數值設定無效，或跟單帳戶已觸發風控鎖存。請檢視設定／確認後重設。", "有限値の設定が無効、またはリスクラッチ中のフォロワーがあります。設定を確認／確認付きリセットしてください。", "유한 값 설정이 잘못되었거나 리스크 래치된 팔로워가 있습니다. 설정을 검토/확인 후 초기화하십시오." };
             t["Use global guarded pause for leader."] = new[] { "請對主帳戶使用全域保護性暫停。", "リーダーにはグローバルのガード付き一時停止を使用してください。", "리더에는 전체 보호 일시정지를 사용하십시오." };
             t["Select accounts first."] = new[] { "請先選取帳戶。", "先に口座を選択してください。", "먼저 계좌를 선택하십시오." };
-            t["Stop flat before risk edits. Active engine uses immutable settings snapshots."] = new[] { "請先於持倉歸零後停止，再編輯風控。運行中的引擎使用不可變的設定快照。", "リスク編集の前にフラット後に停止してください。稼働中のエンジンは不変の設定スナップショットを使用します。", "리스크 편집 전에 청산 후 중지하십시오. 실행 중인 엔진은 변경 불가능한 설정 스냅샷을 사용합니다." };
+            t["Stop flat before risk edits. Active engine uses immutable settings snapshots."] = new[] { "請在平倉後停止跟單，再修改風控設定。運行期間使用已固定的設定。", "決済して停止した後にリスク設定を変更してください。稼働中の設定は固定されています。", "청산 후 복사를 중지한 다음 위험 설정을 수정하세요. 실행 중에는 설정이 고정됩니다." };
             t["Flat: no account."] = new[] { "平倉：無帳戶。", "決済：口座なし。", "청산: 계좌 없음." };
             t["No accounts in flatten scope."] = new[] { "平倉範圍內沒有帳戶。", "全決済の対象範囲に口座がありません。", "청산 범위에 계좌가 없습니다." };
             t["Flatten: exact instrument unknown."] = new[] { "平倉：商品不明確。", "全決済：銘柄を特定できません。", "청산: 정확한 종목을 알 수 없습니다." };
@@ -1936,7 +1939,7 @@ namespace NinjaTrader.NinjaScript.AddOns.Kinfx
             t["Connected"] = new[] { "已連線", "接続", "연결됨" };
             t["Connecting"] = new[] { "連線中", "接続中", "연결 중" };
             t["Synthetic"] = new[] { "模擬", "シンセティック", "합성" };
-            t["On"] = new[] { "開", "オン", "켜짐" };
+            t["On"] = new[] { "開", "オン", "켬" };
             t["Follower"] = new[] { "跟單帳戶", "フォロワー", "팔로워" };
             t["Target"] = new[] { "目標", "目標", "목표" };
             t["Loss"] = new[] { "虧損", "損失", "손실" };
@@ -1970,14 +1973,14 @@ namespace NinjaTrader.NinjaScript.AddOns.Kinfx
             t["FLATTEN FAILED {0}: {1}"] = new[] { "平倉失敗 {0}：{1}", "全決済に失敗 {0}: {1}", "청산 실패 {0}: {1}" };
             t["Flat requested for {0} follower account(s); other accounts keep copying."] = new[] { "已對 {0} 個跟單帳戶請求平倉；其他帳戶持續跟單。", "{0} 件のフォロワー口座に決済をリクエストしました。他の口座はコピーを継続します。", "팔로워 계좌 {0}개에 청산을 요청했습니다. 다른 계좌는 계속 복사합니다." };
             t["{0}: flatten abandonment refused — in-flight / unknown working orders remain"] = new[] { "{0}：拒絕放棄平倉 — 仍有處理中／未知的掛單", "{0}: 全決済の中止を拒否 — 処理中／不明な待機中の注文が残っています", "{0}: 청산 포기 거부됨 — 처리 중/알 수 없는 대기 주문이 남아 있음" };
-            t["{0}: flatten abandonment refused — exposure evidence unresolved"] = new[] { "{0}：拒絕放棄平倉 — 風險部位證據尚未解決", "{0}: 全決済の中止を拒否 — エクスポージャーの証拠が未解決", "{0}: 청산 포기 거부됨 — 익스포저 증거 미해결" };
+            t["{0}: flatten abandonment refused — exposure evidence unresolved"] = new[] { "{0}：持倉證據尚未核實，無法放棄平倉請求。", "{0}：建玉が未確認のため決済要求を放棄できません。", "{0} 포지션이 확인되지 않아 청산 요청을 포기할 수 없습니다." };
             t["DURABLE LATCH WRITE FAILED: {0} / {1}. Entries paused; do not restart until reviewed."] = new[] { "持久鎖存寫入失敗：{0} / {1}。進場已暫停；審查完成前請勿重新啟動。", "永続ラッチの書き込みに失敗: {0} / {1}。エントリーを一時停止しました。確認が完了するまで再起動しないでください。", "영구 래치 쓰기 실패: {0} / {1}. 진입이 일시정지되었습니다. 검토 전에는 재시작하지 마십시오." };
             t["Settings index unreadable — Start blocked. {0}"] = new[] { "設定索引無法讀取 — 已封鎖開始。{0}", "設定インデックスを読み取れません — 開始をブロックしました。{0}", "설정 색인을 읽을 수 없음 — 시작이 차단되었습니다. {0}" };
             t["PERSISTENCE FAILURE — lock not durable; manual recovery required: {0}"] = new[] { "持久化失敗 — 鎖定未能持久保存；需人工處理：{0}", "永続化失敗 — ロックが永続化されていません；手動での復旧が必要：{0}", "영속화 실패 — 잠금이 영구 저장되지 않음; 수동 복구 필요: {0}" };
             t["Refresh error: {0}"] = new[] { "重新整理錯誤：{0}", "更新エラー：{0}", "새로고침 오류: {0}" };
             t["PERSISTENCE ERROR — entries paused, restart blocked until reviewed: {0}"] = new[] { "持久化錯誤 — 新進場已暫停，審查前禁止重新啟動：{0}", "永続化エラー — 新規エントリーは一時停止中、確認が完了するまで再起動をブロック：{0}", "영속화 오류 — 신규 진입 일시정지됨, 검토 전까지 재시작 차단: {0}" };
             t["UI action failed: {0}"] = new[] { "UI 操作失敗：{0}", "UI操作に失敗：{0}", "UI 작업 실패: {0}" };
-            t["Invalid baseline telemetry: {0}"] = new[] { "基準值遙測資料無效：{0}", "ベースラインのテレメトリが無効：{0}", "잘못된 기준값 텔레메트리: {0}" };
+            t["Invalid baseline telemetry: {0}"] = new[] { "基準數據無效：{0}", "基準値のデータが無効です。{0}", "기준값 데이터가 유효하지 않습니다. {0}" };
             t["{0}: Follow refused — account outside managed session; stop flat and select scope again."] = new[] { "{0}：已拒絕跟單 — 帳戶不在受管理的工作階段內；請在持倉歸零後停止，並重新選擇範圍。", "{0}：フォローを拒否 — 口座が管理対象セッション外です；フラットの状態で停止し、範囲を再選択してください。", "{0}: 팔로우 거부됨 — 계좌가 관리 세션 밖에 있음; 청산 후 중지하고 범위를 다시 선택하세요." };
             t["Applied editable risk snapshot to {0} account(s); per-account ratios / latch unchanged for bulk edits."] = new[] { "已將可編輯的風控快照套用至 {0} 個帳戶；批次編輯不會變更各帳戶的比例／鎖存。", "編集可能なリスクスナップショットを {0} 口座に適用；一括編集では口座ごとの比率／ラッチは変更されません。", "편집 가능한 리스크 스냅샷을 {0}개 계좌에 적용함; 일괄 편집 시 계좌별 비율/래치는 변경되지 않음." };
             t["Confirmed unlock: {0}; still disarmed."] = new[] { "已確認解除鎖定：{0}；仍為未啟動狀態。", "ロック解除を確認：{0}；引き続きディスアーム状態。", "잠금 해제 확인됨: {0}; 여전히 해제(disarmed) 상태." };
@@ -2026,7 +2029,7 @@ namespace NinjaTrader.NinjaScript.AddOns.Kinfx
             t["Disarmed"] = new[] { "未啟動", "アーム解除", "해제됨" };
             t["Disconnected"] = new[] { "已斷線", "切断", "연결 끊김" };
             t["Copy"] = new[] { "跟單", "コピー", "복사" };
-            t["Risk"] = new[] { "風控", "リスク", "리스크" };
+            t["Risk"] = new[] { "風控", "リスク", "위험" };
             t["Logs"] = new[] { "日誌", "ログ", "로그" };
             t["Language"] = new[] { "語言", "言語", "언어" };
             t["Settings"] = new[] { "設定", "設定", "설정" };
@@ -2060,7 +2063,7 @@ namespace NinjaTrader.NinjaScript.AddOns.Kinfx
             t["Flat@Lim"] = new[] { "達限平倉", "上限決済", "한도청산" };
             t["Confirmation skipped (turned off on the Settings tab): {0}"] = new[] { "已略過確認（已在設定分頁關閉）：{0}", "確認を省略（設定タブでオフ）：{0}", "확인 생략(설정 탭에서 끔): {0}" };
             t["Confirmation turned back on: {0}"] = new[] { "已重新開啟確認：{0}", "確認を再びオン：{0}", "확인 다시 켬: {0}" };
-            t["Settings NOT saved: {0}"] = new[] { "設定未儲存：{0}", "設定は保存されていません：{0}", "설정이 저장되지 않았습니다: {0}" };
+            t["Settings NOT saved: {0}"] = new[] { "未能儲存設定：{0}", "設定を保存できませんでした。{0}", "설정을 저장하지 못했습니다. {0}" };
             t["Dry run is ON: nothing will be sent."] = new[] { "試運行已開啟：不會傳送任何指令。", "ドライランはオン：何も送信されません。", "드라이런 켜짐: 아무것도 전송되지 않습니다." };
             t["{0}: dry run: no position was ever opened"] = new[] { "{0}：試運行：從未開倉", "{0}: ドライラン: ポジションは一度も建てられていません", "{0}: 드라이런: 포지션이 열린 적이 없습니다" };
             t["{0}: Flatten already in progress — not sent again; wait for confirmation or check NinjaTrader"] = new[] { "{0}：平倉已在進行中 — 不會重複傳送；請等待確認或查看 NinjaTrader", "{0}: 決済は処理中 — 再送信しません。確認を待つか NinjaTrader を確認してください", "{0}: 청산 진행 중 — 다시 보내지 않음; 확인을 기다리거나 NinjaTrader를 확인하십시오" };
@@ -2232,8 +2235,8 @@ namespace NinjaTrader.NinjaScript.AddOns.Kinfx
             t["Lock"] = new[] { "鎖定", "ロック", "잠금" };
             t["General"] = new[] { "一般", "一般", "일반" };
             t["Session"] = new[] { "連線階段", "セッション", "세션" };
-            t["Accounts"] = new[] { "帳戶", "アカウント", "계정" };
-            t["Account"] = new[] { "帳戶", "アカウント", "계정" };
+            t["Accounts"] = new[] { "帳戶設定", "口座設定", "계좌 설정" };
+            t["Account"] = new[] { "帳戶", "口座", "계좌" };
             t["Level"] = new[] { "等級", "レベル", "레벨" };
             t["Time"] = new[] { "時間", "時刻", "시간" };
             t["Category"] = new[] { "分類", "分類", "분류" };
@@ -2248,6 +2251,194 @@ namespace NinjaTrader.NinjaScript.AddOns.Kinfx
             t["Log exported to {0} (account names masked)."] = new[] { "日誌已匯出至 {0}（帳戶名稱已遮蔽）。", "ログを {0} にエクスポートしました（口座名はマスク済み）。", "로그를 {0}에 내보냈습니다(계정명 마스킹됨)." };
             t["Log export failed: {0}"] = new[] { "日誌匯出失敗：{0}", "ログのエクスポートに失敗: {0}", "로그 내보내기 실패: {0}" };
             t["Log file write failed (daily log disabled for this session): {0}"] = new[] { "日誌檔案寫入失敗（本次工作階段停用每日日誌）：{0}", "ログファイルの書き込みに失敗（このセッションでは日次ログを無効化）: {0}", "로그 파일 쓰기 실패(이 세션의 일일 로그 비활성화): {0}" };
+            t["Dry Run"] = new[] { "模擬執行", "ドライラン", "모의 실행" };
+            t["Issues ({0})"] = new[] { "問題 ({0})", "問題 ({0})", "문제 ({0})" };
+            t["Issues & Reconciliation"] = new[] { "問題與核對", "問題と照合", "문제 및 대조" };
+            t["Instrument"] = new[] { "合約", "銘柄", "종목" };
+            t["Pick ▾"] = new[] { "選擇 ▾", "選択 ▾", "선택 ▾" };
+            t["Use"] = new[] { "使用", "使用", "사용" };
+            t["▶ Start Copying"] = new[] { "▶ 開始跟單", "▶ コピー開始", "▶ 복사 시작" };
+            t["⏸ Pause Entries"] = new[] { "⏸ 暫停新單", "⏸ 新規注文を一時停止", "⏸ 신규 진입 일시 정지" };
+            t["▶ Resume"] = new[] { "▶ 繼續跟單", "▶ 再開", "▶ 재개" };
+            t["■ Stop"] = new[] { "■ 停止", "■ 停止", "■ 중지" };
+            t["↻ Refresh"] = new[] { "↻ 重新整理", "↻ 更新", "↻ 새로 고침" };
+            t["Active / Selected"] = new[] { "跟單中／已選取", "稼働中 / 選択済み", "활성 / 선택" };
+            t["Paused / Locked"] = new[] { "已暫停／已鎖定", "一時停止 / ロック", "일시 정지 / 잠김" };
+            t["Unprotected Lots"] = new[] { "未受保護口數", "未保護の枚数", "보호되지 않은 계약 수" };
+            t["Follower P/L"] = new[] { "跟單帳戶損益", "フォロワー損益", "팔로워 손익" };
+            t["Search"] = new[] { "搜尋", "検索", "검색" };
+            t["Search accounts"] = new[] { "搜尋帳戶", "口座を検索", "계좌 검색" };
+            t["Search log"] = new[] { "搜尋日誌", "ログを検索", "로그 검색" };
+            t["Tick All"] = new[] { "全部勾選", "すべてオン", "모두 체크" };
+            t["Untick All"] = new[] { "全部取消勾選", "すべてオフ", "모두 해제" };
+            t["Group by Firm"] = new[] { "按公司分組", "会社別に表示", "회사별 그룹화" };
+            t["Columns ▾"] = new[] { "欄位 ▾", "列の表示 ▾", "열 선택 ▾" };
+            t["Size"] = new[] { "規模", "サイズ", "규모" };
+            t["Actions"] = new[] { "操作", "操作", "작업" };
+            t["Full Acct"] = new[] { "完整帳戶名稱", "口座名（全体）", "전체 계좌명" };
+            t["Cap"] = new[] { "上限處理", "上限処理", "한도 처리" };
+            t["P/L"] = new[] { "損益", "損益", "손익" };
+            t["TP/SL"] = new[] { "止盈損", "TP/SL", "익절/손절" };
+            t["Follow"] = new[] { "跟單", "フォロー", "팔로우" };
+            t["Connection"] = new[] { "連線", "接続", "연결" };
+            t["Pause"] = new[] { "暫停", "一時停止", "일시 정지" };
+            t["Resume"] = new[] { "繼續", "再開", "재개" };
+            t["Edit"] = new[] { "編輯", "編集", "편집" };
+            t["Fix {0}"] = new[] { "固定 {0}", "固定 {0}", "고정 {0}" };
+            t["{0} · max {1}"] = new[] { "{0} · 上限 {1}", "{0} · 最大 {1}", "{0} · 최대 {1}" };
+            t["Other"] = new[] { "其他", "その他", "기타" };
+            t["Bulk Apply"] = new[] { "批量套用", "一括適用", "일괄 적용" };
+            t["Bulk Apply..."] = new[] { "批量套用…", "一括適用…", "일괄 적용…" };
+            t["Re-follow Closed"] = new[] { "重新跟單已平倉帳戶", "決済済み口座を再開", "청산 계좌 다시 팔로우" };
+            t["Re-follow Closed ({0})"] = new[] { "重新跟單已平倉帳戶 ({0})", "決済済み口座を再開 ({0})", "청산 계좌 다시 팔로우 ({0})" };
+            t["Flatten Selected"] = new[] { "平倉所選帳戶", "選択した口座を決済", "선택 계좌 청산" };
+            t["Flatten Followers"] = new[] { "平倉跟單帳戶", "フォロワーを一括決済", "팔로워 계좌 청산" };
+            t["Flatten"] = new[] { "平倉", "決済", "청산" };
+            t["Include leader"] = new[] { "包括主帳戶", "リーダーを含める", "리더 포함" };
+            t["Flatten {0} on {1} accounts?"] = new[] { "要為以下 {1} 個帳戶平倉 {0} 嗎？", "以下の {1} 口座で {0} を決済しますか？", "아래 {1}개 계좌에서 {0} 포지션을 청산할까요?" };
+            t["{0} highlighted · {1} ticked"] = new[] { "已反白 {0} 個 · 已勾選 {1} 個", "選択行 {0} · チェック済み {1}", "선택한 행 {0}개 · 체크한 계좌 {1}개" };
+            t["Selected Account"] = new[] { "所選帳戶", "選択中の口座", "선택한 계좌" };
+            t["Selected accounts ({0})"] = new[] { "所選帳戶 ({0})", "選択中の口座 ({0})", "선택한 계좌 ({0})" };
+            t["Copy Settings"] = new[] { "跟單設定", "コピー設定", "복사 설정" };
+            t["Risk Limits"] = new[] { "風險限額", "リスク上限", "위험 한도" };
+            t["Runtime State"] = new[] { "運行狀態", "稼働状況", "실행 상태" };
+            t["Observed Baseline"] = new[] { "已記錄損益基準", "記録済みの損益基準値", "기록된 손익 기준값" };
+            t["Local High-Water"] = new[] { "本機權益峰值", "ローカルの最高純資産額", "로컬 최고 순자산" };
+            t["Lock / Reconciliation"] = new[] { "鎖定／核對", "ロック / 照合", "잠금 / 대조" };
+            t["Edit Account"] = new[] { "編輯帳戶", "口座を編集", "계좌 편집" };
+            t["Apply Preset"] = new[] { "套用範本", "プリセットを適用", "프리셋 적용" };
+            t["Reset Baseline"] = new[] { "重設基準", "基準値をリセット", "기준값 재설정" };
+            t["Reconcile / Unlock"] = new[] { "核對／解除鎖定", "照合 / ロック解除", "대조 / 잠금 해제" };
+            t["Copy Defaults"] = new[] { "跟單預設", "コピーの初期設定", "복사 기본값" };
+            t["Sizing Mode"] = new[] { "口數計算方式", "数量の指定方法", "수량 설정 방식" };
+            t["Fixed"] = new[] { "固定口數", "固定枚数", "고정 수량" };
+            t["Fixed Qty"] = new[] { "固定口數", "固定枚数", "고정 수량" };
+            t["Rounding"] = new[] { "取整方式", "端数処理", "반올림 방식" };
+            t["Floor"] = new[] { "向下取整", "切り捨て", "내림" };
+            t["Nearest"] = new[] { "四捨五入", "四捨五入", "반올림" };
+            t["Ceiling"] = new[] { "向上取整", "切り上げ", "올림" };
+            t["Max Contracts"] = new[] { "持倉口數上限", "最大枚数", "최대 계약 수" };
+            t["Cap Behavior"] = new[] { "超出上限時", "上限超過時の処理", "한도 초과 시" };
+            t["Clamp"] = new[] { "減至上限", "上限までに制限", "한도까지 축소" };
+            t["Skip"] = new[] { "略過整筆訂單", "注文全体をスキップ", "주문 전체 건너뛰기" };
+            t["Mirror TP/SL"] = new[] { "同步止盈／止損單", "利確・損切り注文を同期", "익절·손절 주문 동기화" };
+            t["Market exits still follow when Mirror TP/SL is off."] = new[] { "關閉同步止盈／止損單後，仍會同步市價平倉指令。", "利確・損切りの同期をオフにしても、成行決済はコピーされます。", "익절·손절 동기화를 꺼도 시장가 청산 주문은 복사됩니다." };
+            t["Auto Re-follow"] = new[] { "自動重新跟單", "自動再フォロー", "자동 재팔로우" };
+            t["Leader 1 / 2 / 5 → Follower {0}"] = new[] { "主帳戶 1 / 2 / 5 → 跟單帳戶 {0}", "リーダー 1 / 2 / 5 → フォロワー {0}", "리더 1 / 2 / 5 → 팔로워 {0}" };
+            t["Save Defaults"] = new[] { "儲存預設值", "初期設定を保存", "기본값 저장" };
+            t["Apply Defaults to Selected Followers"] = new[] { "將預設值套用至所選跟單帳戶", "選択中のフォロワーに初期設定を適用", "선택한 팔로워에 기본값 적용" };
+            t["Risk & Presets"] = new[] { "風控與範本", "リスクとプリセット", "위험 및 프리셋" };
+            t["Firm"] = new[] { "公司", "会社", "회사" };
+            t["Plan"] = new[] { "方案", "プラン", "플랜" };
+            t["Data {0} · Verify current firm rules. The evaluation target is not a daily target."] = new[] { "資料日期 {0}。請核對公司最新規則。考核目標並非每日目標。", "データ基準日 {0}。各社の最新規則をご確認ください。評価目標は日次目標とは異なります。", "자료 기준일 {0}. 회사의 최신 규정을 확인하세요. 평가 목표와 일일 목표는 다릅니다." };
+            t["Target {0} · Drawdown {1} · DLL {2} · Mini cap {3}"] = new[] { "考核目標 {0} · 回撤 {1} · 每日虧損上限 {2} · 迷你合約上限 {3}", "評価目標 {0} · ドローダウン {1} · 日次損失上限 {2} · ミニ上限 {3}", "평가 목표 {0} · 낙폭 {1} · 일일 손실 한도 {2} · 미니 한도 {3}" };
+            t["Max {0} → {1} · DLL {2} → {3} · Distance {4} · Consistency {5}% · Local trail off"] = new[] { "口數上限 {0} → {1} · 每日虧損上限 {2} → {3} · 距離 {4} · 一致性 {5}% · 關閉本機追蹤", "最大枚数 {0} → {1} · 日次損失上限 {2} → {3} · 幅 {4} · 一貫性 {5}% · ローカルトレールはオフ", "최대 수량 {0} → {1} · 일일 손실 한도 {2} → {3} · 간격 {4} · 일관성 {5}% · 로컬 추적 꺼짐" };
+            t["Apply optional soft DLL"] = new[] { "套用可選的每日虧損軟上限", "任意の日次損失ソフト上限を適用", "선택 사항인 일일 손실 소프트 한도 적용" };
+            t["Apply to Selected Accounts"] = new[] { "套用至所選帳戶", "選択中の口座に適用", "선택한 계좌에 적용" };
+            t["Save All Settings"] = new[] { "儲存全部設定", "すべての設定を保存", "모든 설정 저장" };
+            t["Session & Trading Day"] = new[] { "交易日與確認", "セッションと取引日", "세션 및 거래일" };
+            t["Confirm before Start"] = new[] { "開始跟單前確認", "開始前に確認", "시작 전 확인" };
+            t["Confirm before Resume"] = new[] { "繼續跟單前確認", "再開前に確認", "재개 전 확인" };
+            t["Confirm before Flat (row)"] = new[] { "單一帳戶平倉前確認", "個別決済の前に確認", "개별 계좌 청산 전 확인" };
+            t["Confirm before Flatten Scope"] = new[] { "批量平倉前確認", "一括決済の前に確認", "일괄 청산 전 확인" };
+            t["Windows Timezone ID"] = new[] { "Windows 時區識別碼", "Windows タイムゾーン ID", "Windows 표준 시간대 ID" };
+            t["Reset Hour (0–23)"] = new[] { "日界時間（0–23 時）", "日付切替時刻（0～23 時）", "거래일 변경 시각(0~23시)" };
+            t["Boundary Action"] = new[] { "交易日切換時", "取引日切替時の動作", "거래일 변경 시 동작" };
+            t["Notify only"] = new[] { "僅發出通知", "通知のみ", "알림만" };
+            t["Save Day Settings"] = new[] { "儲存交易日設定", "取引日設定を保存", "거래일 설정 저장" };
+            t["Reset Baselines (when flat)"] = new[] { "重設基準（須已平倉）", "基準値をリセット（建玉なしの場合）", "기준값 재설정(포지션이 없을 때)" };
+            t["Reset observed P/L baselines on {0}? Locks and high-water marks remain."] = new[] { "要重設 {0} 的損益基準嗎？鎖定及權益峰值會保留。", "{0} の損益基準値をリセットしますか？ロックと最高純資産額は維持されます。", "{0}의 손익 기준값을 재설정할까요? 잠금 및 최고 순자산은 유지됩니다." };
+            t["Alerts & Display"] = new[] { "提醒與顯示", "通知と表示", "알림 및 표시" };
+            t["Play sound alerts"] = new[] { "播放提示音", "通知音を鳴らす", "알림음 재생" };
+            t["Enable Email Alerts"] = new[] { "啟用電郵提醒", "メール通知を有効にする", "이메일 알림 사용" };
+            t["Cooldown seconds"] = new[] { "冷卻時間（秒）", "通知間隔（秒）", "알림 대기 시간(초)" };
+            t["Send Test"] = new[] { "發送測試電郵", "テスト送信", "테스트 발송" };
+            t["Set up the default email service in NinjaTrader → Tools → Options → General → Share services."] = new[] { "請在 NinjaTrader → Tools → Options → General → Share services 設定預設電郵服務。", "NinjaTrader → Tools → Options → General → Share services で既定のメールサービスを設定してください。", "NinjaTrader → Tools → Options → General → Share services에서 기본 이메일 서비스를 설정하세요." };
+            t["Display"] = new[] { "顯示", "表示", "표시" };
+            t["Drift warning ticks"] = new[] { "偏差警示跳數", "乖離警告のティック数", "괴리 경고 틱 수" };
+            t["Show currency symbol"] = new[] { "顯示貨幣符號", "通貨記号を表示", "통화 기호 표시" };
+            t["Reset Columns to Default"] = new[] { "還原預設欄位", "列を初期設定に戻す", "열 기본값 복원" };
+            t["Settings folder"] = new[] { "設定資料夾", "設定フォルダー", "설정 폴더" };
+            t["Copy Selected"] = new[] { "複製所選內容", "選択内容をコピー", "선택 항목 복사" };
+            t["Export (Masked)"] = new[] { "匯出（已遮蔽）", "マスクして出力", "내보내기(마스킹)" };
+            t["Clear Log"] = new[] { "清除日誌", "ログを消去", "로그 지우기" };
+            t["View Logs"] = new[] { "查看日誌", "ログを表示", "로그 보기" };
+            t["No issues"] = new[] { "沒有待處理問題", "問題はありません", "문제 없음" };
+            t["Unlock"] = new[] { "解除鎖定", "ロック解除", "잠금 해제" };
+            t["Unlock All Eligible"] = new[] { "解除所有符合條件的鎖定", "条件を満たす口座をすべて解除", "조건을 충족한 모든 계좌 잠금 해제" };
+            t["Daily Target"] = new[] { "每日盈利目標", "日次利益目標", "일일 수익 목표" };
+            t["Daily Loss"] = new[] { "每日虧損上限", "日次損失上限", "일일 손실 한도" };
+            t["Flat on Limit"] = new[] { "達限時平倉", "上限到達時に決済", "한도 도달 시 청산" };
+            t["Equity Floor"] = new[] { "權益下限", "純資産の下限", "순자산 하한" };
+            t["Local Trailing DD · distance"] = new[] { "本機追蹤回撤距離", "ローカルトレールの下落幅", "로컬 추적 낙폭 간격" };
+            t["Consistency (%)"] = new[] { "一致性（%）", "一貫性（%）", "일관성(%)" };
+            t["Best Day"] = new[] { "最佳單日盈利", "最大日次利益", "최고 일일 수익" };
+            t["Total Profit"] = new[] { "累計盈利", "累計利益", "누적 수익" };
+            t["Amounts use the account currency. Consistency is advisory."] = new[] { "金額以帳戶貨幣計算。一致性僅供參考。", "金額は口座通貨で表示されます。一貫性は参考値です。", "금액은 계좌 통화 기준입니다. 일관성은 참고용입니다." };
+            t["Save Changes"] = new[] { "儲存變更", "変更を保存", "변경 사항 저장" };
+            t["Copy from Leader"] = new[] { "從主帳戶複製", "リーダーからコピー", "리더에서 복사" };
+            t["{0} accounts will change · 0 identities or risk histories overwritten"] = new[] { "將變更 {0} 個帳戶 · 不會覆寫任何帳戶識別資料或風險記錄", "{0} 口座を変更 · 口座情報とリスク履歴の上書きは 0 件", "계좌 {0}개 변경 · 계좌 식별 정보 및 위험 이력 덮어쓰기 0건" };
+            t["Apply Changes"] = new[] { "套用變更", "変更を適用", "변경 사항 적용" };
+            t["Apply changes to {0} accounts?"] = new[] { "要將變更套用至 {0} 個帳戶嗎？", "{0} 口座に変更を適用しますか？", "계좌 {0}개에 변경 사항을 적용할까요?" };
+            t["Check quantities and limits. Use a decimal point."] = new[] { "請檢查口數及限額。小數請使用小數點。", "枚数と上限を確認し、小数点にはピリオドを使ってください。", "수량과 한도를 확인하세요. 소수점은 마침표로 입력하세요." };
+            t["Check account values, day, drift and alert settings."] = new[] { "請檢查帳戶數值、交易日、偏差及提醒設定。", "口座の数値、取引日、乖離、通知の設定を確認してください。", "계좌 값, 거래일, 괴리 및 알림 설정을 확인하세요." };
+            t["Reconcile"] = new[] { "核對", "照合", "대조" };
+            t["Request ID"] = new[] { "請求識別碼", "リクエスト ID", "요청 ID" };
+            t["Provider Position"] = new[] { "供應商持倉", "接続先の建玉", "공급자 포지션" };
+            t["Copier Owned Qty"] = new[] { "跟單程式管理口數", "コピー管理枚数", "복사기 관리 수량" };
+            t["Working Orders"] = new[] { "有效掛單", "有効注文", "미체결 주문" };
+            t["In-Flight Provider Calls"] = new[] { "處理中的供應商請求", "処理中の接続先呼び出し", "처리 중인 공급자 호출" };
+            t["Pending Callbacks"] = new[] { "待處理回報", "未処理のコールバック", "대기 중인 콜백" };
+            t["Reason"] = new[] { "原因", "理由", "사유" };
+            t["Confirm Verified Flat"] = new[] { "確認已核實平倉", "建玉なしを確認", "포지션 없음 확인" };
+            t["Abandon Flatten"] = new[] { "放棄平倉請求", "決済要求を放棄", "청산 요청 포기" };
+            t["Check the provider first. Abandoning a request does not cancel orders or flatten positions."] = new[] { "請先向供應商核實。放棄請求不會撤單或平倉。", "先に接続先で確認してください。要求を放棄しても注文の取消や決済は行われません。", "먼저 공급자 측에서 확인하세요. 요청을 포기해도 주문 취소나 포지션 청산이 실행되지 않습니다." };
+            t["Pending"] = new[] { "待處理", "保留中", "대기 중" };
+            t["Requested"] = new[] { "已提出請求", "要求済み", "요청됨" };
+            t["Dispatching"] = new[] { "傳送中", "送信中", "전송 중" };
+            t["AwaitingEvidence"] = new[] { "等待核實", "確認待ち", "확인 대기 중" };
+            t["ConfirmedFlat"] = new[] { "已核實平倉", "決済確認済み", "청산 확인됨" };
+            t["AcceptanceUnknown"] = new[] { "受理狀態不明", "受付状況不明", "접수 여부 불명" };
+            t["ManualReconciliation"] = new[] { "須人工核對", "手動照合が必要", "수동 대조 필요" };
+            t["Confirm"] = new[] { "確認", "確認", "확인" };
+            t["Close"] = new[] { "關閉", "閉じる", "닫기" };
+            t["Flatten acceptance unknown"] = new[] { "平倉請求受理狀態不明", "決済要求の受付状況不明", "청산 요청 접수 여부 불명" };
+            t["Divergence"] = new[] { "持倉偏差", "建玉の乖離", "포지션 괴리" };
+            t["Settings saved."] = new[] { "已儲存設定。", "設定を保存しました。", "설정을 저장했습니다." };
+            t["Ratio rounds to 0 lots"] = new[] { "比例取整後為零口", "端数処理後の数量は 0 枚です", "비율 적용 후 수량이 0으로 반올림됩니다" };
+            t["Over cap, entire entry skipped"] = new[] { "超出上限，略過整筆進場單", "上限超過のため新規注文をスキップ", "한도 초과로 신규 주문 전체를 건너뜁니다" };
+            t["Clamped to remaining capacity of {0}"] = new[] { "已減至剩餘額度 {0} 口", "残りの上限 {0} 枚に調整", "남은 한도 {0}계약으로 축소" };
+            t["No remaining capacity"] = new[] { "沒有剩餘額度", "残り枠なし", "남은 한도 없음" };
+            t["Divergence must lock and notify"] = new[] { "持倉偏差時必須鎖定並通知。", "乖離時にはロックと通知が必要です。", "괴리 발생 시 잠금 및 알림이 필요합니다." };
+            t["Start copying to exactly {0} follower account(s) on {1}?\n\n{2}\n\nLocal copier guards only. No adoption; all selected accounts must be flat / no working instrument orders."] = new[] { "要為以下 {0} 個帳戶開始跟單 {1} 嗎？\n\n{2}\n\n風控僅在本機執行。所有所選帳戶均須已平倉，且該合約沒有有效掛單。", "{1} を次の {0} 口座にコピーしますか？\n\n{2}\n\nリスク管理はローカルで動作します。選択した全口座で、この銘柄の建玉と有効注文がないことを確認してください。", "다음 {0}개 계좌에서 {1} 복사를 시작할까요?\n\n{2}\n\n위험 관리는 로컬에서만 작동합니다. 선택한 모든 계좌에 이 종목의 포지션과 미체결 주문이 없어야 합니다." };
+            t["Settings NOT saved: correct invalid per-account values first."] = new[] { "設定未儲存，請先更正無效的帳戶設定。", "設定を保存できません。口座の入力値を修正してください。", "설정을 저장하지 못했습니다. 계좌 입력값을 수정하세요." };
+            t["Choose a leader."] = new[] { "請選擇主帳戶。", "リーダーを選択してください。", "리더 계좌를 선택하세요." };
+            t["Correct invalid settings before refreshing accounts."] = new[] { "請先更正設定，再重新整理帳戶。", "設定を修正してから口座を更新してください。", "설정을 수정한 후 계좌를 새로 고치세요." };
+            t["Resolve the active session or pending flatten first."] = new[] { "請先處理目前的交易時段或待確認的平倉請求。", "現在のセッションまたは決済要求を先に処理してください。", "현재 세션이나 대기 중인 청산 요청을 먼저 처리하세요." };
+            t["Flatten refused: refresh changed or ambiguous accounts."] = new[] { "拒絕平倉。帳戶已變更或名稱重複，請重新整理。", "口座が変更されたか重複しています。更新してから決済してください。", "계좌가 변경되었거나 중복되어 청산할 수 없습니다. 새로 고치세요." };
+            t["Start refused: refresh changed or ambiguous accounts."] = new[] { "無法開始。帳戶已變更或名稱重複，請重新整理。", "口座が変更されたか重複しています。更新してから開始してください。", "계좌가 변경되었거나 중복되어 시작할 수 없습니다. 새로 고치세요." };
+            t["Start refused: risk lock changed during confirmation."] = new[] { "確認期間風控鎖定狀態有變，無法開始。", "確認中にリスクロックが変わったため開始できません。", "확인 중 위험 잠금 상태가 바뀌어 시작할 수 없습니다." };
+            t["Select follower accounts to flatten."] = new[] { "請選擇要平倉的跟單帳戶。", "決済するフォロワー口座を選択してください。", "청산할 팔로워 계좌를 선택하세요." };
+            t["Flatten the leader separately in NinjaTrader."] = new[] { "請在 NinjaTrader 另行平倉主帳戶。", "リーダーは NinjaTrader で個別に決済してください。", "리더 계좌는 NinjaTrader에서 별도로 청산하세요." };
+            t["Unprotected lots: {0}"] = new[] { "未受保護口數：{0}", "未保護の枚数：{0}", "보호되지 않은 계약 수 {0}" };
+            t["PERSISTENCE ERROR — settings not saved: {0}"] = new[] { "儲存失敗，設定未儲存：{0}", "永続化エラー。設定を保存できませんでした。{0}", "저장 오류로 설정이 저장되지 않았습니다. {0}" };
+            t["Unreadable settings. Start blocked to preserve the original file."] = new[] { "無法讀取設定。為保留原始檔案，已阻止開始跟單。", "設定を読み取れません。元のファイルを保護するため開始できません。", "설정을 읽을 수 없습니다. 원본 파일을 보호하기 위해 시작을 차단했습니다." };
+            t["Resolve session and pending flatten before unlocking."] = new[] { "解除鎖定前，請先處理目前的交易時段及待確認的平倉請求。", "ロック解除前にセッションと保留中の決済を解決してください。", "세션과 대기 중인 청산 요청을 처리한 후 잠금을 해제하세요." };
+            t["Resolve active session or flatten first"] = new[] { "請先處理目前的交易時段或平倉請求", "セッションまたは決済を先に処理してください", "활성 세션 또는 청산 요청을 먼저 처리하세요" };
+            t["Reconciliation pending"] = new[] { "等待核對", "照合待ち", "대조 대기 중" };
+            t["Cut"] = new[] { "剪下", "切り取り", "잘라내기" };
+            t["Copy text"] = new[] { "複製", "コピー", "복사" };
+            t["Paste"] = new[] { "貼上", "貼り付け", "붙여넣기" };
+            t["Select All"] = new[] { "全選", "すべて選択", "모두 선택" };
+            t["Optional"] = new[] { "可選", "任意", "선택 사항" };
+            t["Combine Standard"] = new[] { "Combine 標準", "Combine 標準", "Combine 표준" };
+            t["Start refused: pending flatten or account connection changed."] = new[] { "平倉請求仍待確認或帳戶連線有變，無法開始。", "決済要求が保留中、または口座の接続が変わったため開始できません。", "청산 요청이 대기 중이거나 계좌 연결이 변경되어 시작할 수 없습니다." };
+            t["Start refused: select a connected leader, instrument and followers."] = new[] { "無法開始。請選擇已連線的主帳戶、合約及跟單帳戶。", "接続済みのリーダーとフォロワー、および銘柄を選択してください。", "연결된 리더, 종목과 팔로워 계좌를 선택하세요." };
+            t["Flatten refused: no accounts or instrument."] = new[] { "請選擇要平倉的帳戶及合約。", "決済する口座と銘柄を選択してください。", "청산할 계좌와 종목을 선택하세요." };
+            t["Flatten refused: invalid, duplicate or disconnected account."] = new[] { "帳戶無效、重複或已斷線，無法平倉。", "口座が無効、重複、または未接続のため決済できません。", "계좌가 유효하지 않거나 중복 또는 연결 해제되어 청산할 수 없습니다." };
+            t["Flatten refused: session mode, leader or instrument mismatch."] = new[] { "執行模式、主帳戶或合約不符，無法平倉。", "実行モード、リーダー、銘柄が一致しないため決済できません。", "실행 모드, 리더 또는 종목이 일치하지 않아 청산할 수 없습니다." };
+            t["{0}: verified flat refused — evidence not settled"] = new[] { "{0}：待處理的回報尚未完成，無法確認平倉。", "{0}：未確定の情報があるため決済を確認できません。", "{0} 확인 정보가 확정되지 않아 청산을 확인할 수 없습니다." };
+            t["{0}: flatten abandonment refused — working orders remain"] = new[] { "{0}：尚有有效掛單，無法放棄平倉請求。", "{0}：有効注文が残っているため決済要求を放棄できません。", "{0} 미체결 주문이 남아 있어 청산 요청을 포기할 수 없습니다." };
             return t;
         }
         sealed class Pat { public string Key; public System.Text.RegularExpressions.Regex Regex; public int Holes; }
@@ -3980,7 +4171,7 @@ stateChanged(attached,"GUARDED PAUSE — no new entries; existing lifecycle + ne
         public double Equity { get; set; }
         public double CashBalance {get;set;}=double.NaN;
         public string CurrencyCode {get{return string.IsNullOrWhiteSpace(Currency)?"CCY?":MonitorSummary.IsoCode(Currency);}}
-        public string BalanceText {get{return (Connection=="Connected"||Connection=="Synthetic")&&RiskPolicy.Finite(CashBalance)?MonitorSummary.Money(CashBalance,Currency):"\u2014";}}
+        public string BalanceText {get{return (Connection=="Connected"||Connection=="Synthetic")&&RiskPolicy.Finite(CashBalance)?MonitorSummary.Money(CashBalance,ShowCurrency?Currency:""):"\u2014";}}
         // Tooltip of the balance cell, in the picked language. {3} stays empty: the amount already carries its currency symbol.
         public string BalanceDetail {get{return Lang.F("CashValue · {0} · {1}\nNetLiquidation (net equity, NOT cash balance): {2} {3}\nAccount.Get reports provider values; currency argument does not convert. Dash = unavailable/disconnected. Synthetic rows are not broker data.",Name,BalanceText,(Connection=="Connected"||Connection=="Synthetic")&&RiskPolicy.Finite(Equity)?MonitorSummary.Money(Equity,Currency):"\u2014","");}}
         public double Realized { get; set; }
@@ -4062,15 +4253,39 @@ stateChanged(attached,"GUARDED PAUSE — no new entries; existing lifecycle + ne
         public bool UserFlattened {get;set;}
         public string OnDivergence {get{return Settings.OnDivergence;}set{if(!DivergenceChoice.IsValid(value))throw new ArgumentException(Lang.T("Divergence must lock and notify"));Settings.OnDivergence=value;Changed();}}
         internal bool FlattenPending;
-        public bool CanFlat {get{return Role!="Leader"&&CanFollow&&Connection!="Disconnected"&&Account!=null&&!FlattenPending;}}
+        internal bool ShowCurrency=true,Editable=true,Managed,SessionAttached,SessionPaused,SessionFault,Demo;
+        public bool CanEdit {get{return Editable;}}
+        public bool CanTick {get{return !Demo&&CanFollow&&(!SessionAttached||Managed)&&!Latch.Locked&&!DisablePending&&!FlattenPending;}}
+        public bool CanPause {get{return !Demo&&Managed&&!Latch.Locked;}}
+        public string PauseLabel {get{return Lang.T(Paused?"Resume":"Pause");}}
+        public string DisplayName
+        {
+            get
+            {
+                string alias=string.IsNullOrWhiteSpace(Alias)?ColumnPrefs.DefaultAlias(Name):Alias;
+                string tail=Name!=null&&Name.Length>=4?Name.Substring(Name.Length-4):Name;
+                return string.IsNullOrEmpty(tail)||alias.EndsWith(tail,StringComparison.Ordinal)?alias:alias+" · "+tail;
+            }
+        }
+        public string Firm {get{return !string.IsNullOrEmpty(Group)?Group:Preset=="Custom"?Lang.T("Other"):Preset.Split('/')[0].Trim();}}
+        public string RuntimeSummary {get{return Lang.T("Observed Baseline")+"  "+(Settings.BaselineSet?Settings.Baseline.ToString("N2"):"—")+"\n"+
+            Lang.T("Local High-Water")+"  "+Settings.HighWater.ToString("N2")+"\n"+Lang.T("Lock / Reconciliation")+"  "+
+            (FlattenPending?Lang.T("Pending"):Latch.Locked?Lang.Show(Latch.Reason):StateText);}}
+        public string SignedQty {get{return Position.ToString("+0;-0;0",CultureInfo.InvariantCulture);}}
+        public int FixedQty {get{return Settings.FixedQuantity;}}
+        public string CapText {get{return Lang.T(Settings.CapBehavior);}}
+        public string SizeText {get{return Role=="Leader"?"—":Lang.F("{0} · max {1}",Settings.SizingMode=="Fixed"?Lang.F("Fix {0}",FixedQty):RatioText+"×",MaxContracts);}}
+        public string PnlText {get{return MonitorSummary.Money(Pnl,ShowCurrency?Currency:"");}}
+        public Brush PnlInk {get{return PnlSign==0?DashboardView.Ink:PnlSign>0?DashboardView.Good:DashboardView.Bad;}}
+        public bool CanFlat {get{return !Demo&&Role!="Leader"&&CanFollow&&Connection!="Disconnected"&&Account!=null&&!FlattenPending;}}
         public bool CanFollow {get{return Role!="Leader"&&(Account!=null?CopierEngine.Listable(Account):Connection=="Synthetic");}}
         public Brush ConnLight {get{return Connection=="Connected"?DashboardView.Good:Connection=="Disconnected"?DashboardView.Bad:Connection=="Synthetic"||Connection=="Connecting"?DashboardView.Warn:DashboardView.Off;}}
         public Brush StateLight {get{return Latch.Locked||Status=="Telemetry error"?DashboardView.Bad:Paused||Status=="Target hit"||(Status??"").IndexOf("pause",StringComparison.OrdinalIgnoreCase)>=0?DashboardView.Warn:Status=="Active"?DashboardView.Good:DashboardView.Off;}}
         public string AccountPrefix {get{string n=Name??"";return n.Length>12?n.Substring(0,n.Length-4):n;}}
         public string AccountSuffix {get{string n=Name??"";return n.Length>12?n.Substring(n.Length-4):"";}}
         public string StateText {get{return Lang.T(StateLabel);}}
-        public string StateLabel {get{return DisablePending?"Cancelling":FollowPending?"Rechecking":Latch.Locked?"Locked":Status=="Telemetry error"?"Error":Paused?"Paused":Role=="Leader"?"Leader":Status=="Active"&&Enabled?"Copying":Connection=="Disconnected"?"Offline":Status=="Demo only"?"Demo":ExitClosed?"Closed":Enabled?"Selected":"Off";}}
-        public Brush StateInk {get{return DisablePending?DashboardView.Warn:Latch.Locked||Status=="Telemetry error"?DashboardView.Bad:StateLabel=="Copying"?DashboardView.Good:Paused?DashboardView.Warn:DashboardView.Muted;}}
+        public string StateLabel {get{return FlattenPending?"Pending":DisablePending?"Cancelling":FollowPending?"Rechecking":Latch.Locked?"Locked":Status=="Telemetry error"||SessionFault&&Enabled?"Error":Paused||SessionPaused&&Enabled?"Paused":Role=="Leader"?"Leader":Status=="Active"&&Enabled?"Copying":Connection=="Disconnected"?"Offline":Status=="Demo only"?"Demo":ExitClosed?"Closed":Enabled?"Selected":"Off";}}
+        public Brush StateInk {get{return DisablePending?DashboardView.Warn:Latch.Locked||Status=="Telemetry error"?DashboardView.Bad:StateLabel=="Copying"?DashboardView.Good:StateLabel=="Error"?DashboardView.Bad:StateLabel=="Paused"||FlattenPending?DashboardView.Warn:DashboardView.Muted;}}
         // Advisory only (never blocks). Reference lot size is the dashboard's current reference; see SettingsAdvice.
         internal static int AdviceReferenceLots=2;
         public string Advice {get{return SettingsAdvice.For(Settings,Role,AdviceReferenceLots);}}
@@ -4119,954 +4334,1108 @@ stateChanged(attached,"GUARDED PAUSE — no new entries; existing lifecycle + ne
         public event PropertyChangedEventHandler PropertyChanged;
         public void Changed() {var h=PropertyChanged;if(h!=null)h(this,new PropertyChangedEventArgs(""));}
     }
-    public sealed class DashboardView : Grid
+    // Local resources only. Never replace the host's theme or application styles.
+    internal static class CopierTheme
     {
-        public readonly ObservableCollection<AccountRow> Rows=new ObservableCollection<AccountRow>();
-        public DataGrid AccountGrid, RiskGrid;
-        public TabControl Sections;
-        internal ComboBox LeaderBox;
-        internal TextBox InstrumentBox, LogBox;
-        internal Button StartButton, ResumeButton, RefollowButton;
-        Button managedFlat,batchButton,pauseButton,stopButton;
-        internal SessionSnapshot Session;
-        internal void ShowRefollow(int n){if(RefollowButton!=null){RefollowButton.Content=n>0?Lang.F("Re-follow closed accounts ({0})",n):Lang.T("Re-follow closed accounts");RefollowButton.IsEnabled=n>0&&SessionAttached&&!demo;}}
-        // Shown only while the engine reports a resumable guarded pause (set by the tab every tick).
-        internal void ShowResume(bool canResume){if(ResumeButton!=null){ResumeButton.Visibility=canResume?Visibility.Visible:Visibility.Collapsed;ResumeButton.IsEnabled=canResume&&!demo;}}
-        internal TextBlock StatusText,SessionText,FollowCountText;
-        internal ComboBox LanguageBox;
-        // Returns true if the language was applied (the owner refuses while a session is attached).
-        internal Func<string,bool> LanguageChanging;
-        CheckBox groupBox;
-        internal CheckBox DryRunBox;
-        internal Action<string> Command;
-        internal Action<AccountRow,bool> PauseRow;
-        internal Action<AccountRow> RowSettings;
-        internal Action<AccountRow,bool> FollowRow;
-        // Per-account Flat: one account, one click. The tab confirms (names the account and instrument) before anything is sent.
-        internal Action<AccountRow> FlatRow;
-        // "Ask before" switches (Settings tab). Ticked = the confirmation window is shown. Unlock always requires confirmation.
-        internal CheckBox AskStartBox, AskResumeBox, AskFlatOneBox, AskFlattenBox;
-        // Email alerts (Settings page). The tab loads / saves notify.txt and sends; the view only edits a draft.
-        CheckBox emailEnabled;
-        int cooldown=10;
-        bool soundEnabled;
-        internal TextBox NotifyToBox;internal readonly Dictionary<string,CheckBox> NotifyKindBoxes=new Dictionary<string,CheckBox>(StringComparer.Ordinal);
-        internal Action<NotifyPrefs.Settings> NotifySave;internal Action<NotifyPrefs.Settings> NotifyTest;internal TextBlock NotifyStatus;
-        internal NotifyPrefs.Settings NotifyDraft()
+        static Brush ColorOf(string hex)
         {
-            var s=new NotifyPrefs.Settings{EmailEnabled=emailEnabled.IsChecked==true,SoundEnabled=soundEnabled,CooldownMinutes=cooldown,To=NotifyToBox==null?"":NotifyToBox.Text.Trim()};
-            foreach(var kv in NotifyKindBoxes)if(kv.Value.IsChecked==true)s.On.Add(kv.Key);
-            return s;
+            var brush=(SolidColorBrush)new BrushConverter().ConvertFromString(hex);
+            brush.Freeze();return brush;
         }
-        internal void ShowNotify(NotifyPrefs.Settings s)
+        internal static readonly Brush Canvas=ColorOf("#0B0D10"), Surface=ColorOf("#111419"), SurfaceRaised=ColorOf("#171B21"),
+            Input=ColorOf("#0E1115"), Hover=ColorOf("#20262E"), Selected=ColorOf("#29251C"), Border=ColorOf("#303640"),
+            TextPrimary=ColorOf("#F2F4F7"), TextSecondary=ColorOf("#ADB6C2"), TextMuted=ColorOf("#8994A3"),
+            Gold=ColorOf("#E7BC67"), DarkInk=ColorOf("#12100B"), Emerald=ColorOf("#42D6A0"), Amber=ColorOf("#F0B451"),
+            Crimson=ColorOf("#FF667A"), Neutral=ColorOf("#8792A2");
+        internal static FontFamily Font { get { return new FontFamily(Lang.Current=="zh"?"Microsoft JhengHei UI":
+            Lang.Current=="ja"?"Yu Gothic UI":Lang.Current=="ko"?"Malgun Gothic":"Segoe UI"); } }
+        internal static readonly FontFamily Mono=new FontFamily("Consolas");
+        internal static FrameworkElementFactory Node<T>(FrameworkElementFactory parent=null,string name=null)
         {
-            if(s==null||NotifyToBox==null)return;NotifyToBox.Text=s.To;emailEnabled.IsChecked=s.EmailEnabled;soundEnabled=s.SoundEnabled;cooldown=s.CooldownMinutes;
-            foreach(var kv in NotifyKindBoxes)kv.Value.IsChecked=s.On.Contains(kv.Key);
+            var n=new FrameworkElementFactory(typeof(T));
+            if(name!=null)n.Name=name;
+            if(parent!=null)parent.AppendChild(n);
+            return n;
         }
-        void BuildNotifySection(Panel host)
+        static Binding Parent(string path)
+        {return new Binding(path){RelativeSource=RelativeSource.TemplatedParent,Mode=BindingMode.OneWay};}
+        static FrameworkElementFactory Frame()
         {
-            var box=new Border{Background=Panel,BorderBrush=Line,BorderThickness=new Thickness(1),CornerRadius=new CornerRadius(7),Padding=new Thickness(12,8,12,8),Margin=new Thickness(0,0,0,10),Tag="notifySection"};
-            var body=new StackPanel();body.Children.Add(Text(Lang.T("Email alerts (through NinjaTrader's email share service)"),12,Muted));
-            var row=new WrapPanel{Margin=new Thickness(0,6,0,0)};
-            emailEnabled=new CheckBox{Template=PlainCheckTemplate(),Foreground=Muted,Content=Lang.T("Enable email"),Margin=new Thickness(0,6,10,0)};
-            row.Children.Add(emailEnabled);
-            NotifyToBox=Input("",220);NotifyToBox.Tag="notifyTo";NotifyToBox.ToolTip=Lang.T("Send alerts to this address · empty = off");System.Windows.Automation.AutomationProperties.SetName(NotifyToBox,Lang.T("Alert email address"));
-            row.Children.Add(Labeled(Lang.T("To"),NotifyToBox));
-            foreach(var kind in NotifyPrefs.Kinds)
-            {
-                var cb=new CheckBox{Template=PlainCheckTemplate(),Content=Lang.T(NotifyPrefs.Label(kind)),Foreground=Muted,Margin=new Thickness(0,6,10,0),Tag="notify:"+kind};
-                System.Windows.Automation.AutomationProperties.SetName(cb,Lang.T("Email alert")+": "+Lang.T(NotifyPrefs.Label(kind)));
-                NotifyKindBoxes[kind]=cb;row.Children.Add(cb);
-            }
-            row.Children.Add(TextToolFree(Lang.T("Save"),Lang.T("Save the email alert settings"),"notifySave",()=>{var cb=NotifySave;if(cb!=null)cb(NotifyDraft());}));
-            row.Children.Add(TextToolFree(Lang.T("Send test"),Lang.T("Send one test mail now through NinjaTrader's default email share service"),"notifyTest",()=>{var cb=NotifyTest;if(cb!=null)cb(NotifyDraft());}));
-            body.Children.Add(row);
-            NotifyStatus=Text(Lang.T("Set up an email share service in NinjaTrader: Tools > Options > General > Share services. KINFX stores no password. Alerts never place, change or cancel orders."),11,Muted);NotifyStatus.TextWrapping=TextWrapping.Wrap;NotifyStatus.Margin=new Thickness(0,6,0,0);NotifyStatus.Tag="notifyStatus";
-            body.Children.Add(NotifyStatus);
-            box.Child=body;host.Children.Add(box);
-            ShowNotify(NotifyPrefs.Defaults());
-        }
-        internal Action<string,bool> AskChanged;
-        // ==== WP3 log page ====
-        internal DataGrid LogGrid;
-        internal ComboBox LogLevelBox, LogAccountBox;
-        internal TextBox LogSearchBox;
-        internal CheckBox LogPlainBox, LogAutoBox;
-        internal int LogUnseen;
-        internal Action ExportLog;   // tab writes the masked export file (allowed while attached)
-        internal Action ClearQueue;  // tab clears the in-memory queue (Clear log button)
-        readonly ObservableCollection<LogLine> logRows=new ObservableCollection<LogLine>();
-        ICollectionView logView;
-        TabItem logTab;
-        // Column visibility. The tab owns the file; the view only applies a set and reports a user change.
-        internal Action<HashSet<string>> ColumnsChanged;
-        HashSet<string> hiddenColumns=new HashSet<string>(StringComparer.Ordinal);
-        Panel columnsBarCopy, columnsBarRisk;
-        internal HashSet<string> HiddenColumns{get{return new HashSet<string>(hiddenColumns,StringComparer.Ordinal);}}
-        internal void ApplyColumns(HashSet<string> hidden)
-        {
-            hiddenColumns=new HashSet<string>((hidden??new HashSet<string>()).Where(x=>{int c=x.IndexOf(':');return c>0&&ColumnPrefs.CanHide(x.Substring(0,c),x.Substring(c+1));}),StringComparer.Ordinal);
-            foreach(var pair in new[]{Tuple.Create(ColumnPrefs.Copy,AccountGrid),Tuple.Create(ColumnPrefs.Risk,RiskGrid)})
-                if(pair.Item2!=null)foreach(var c in pair.Item2.Columns)c.Visibility=ColumnPrefs.Visible(pair.Item1,ColumnKey(c),hiddenColumns)?Visibility.Visible:Visibility.Collapsed;
-        }
-        internal void SetColumnVisible(string grid,string key,bool visible)
-        {
-            if(!ColumnPrefs.CanHide(grid,key))return;
-            var next=HiddenColumns;string id=grid+":"+key;if(visible)next.Remove(id);else next.Add(id);
-            ApplyColumns(next);var cb=ColumnsChanged;if(cb!=null)cb(HiddenColumns);
-        }
-        // One menu per grid: a tick per hideable column, plus "Show all". Opened from the Columns button and from a right-click on any column header.
-        ContextMenu ColumnMenu(string grid,DataGrid g)
-        {
-            var menu=new ContextMenu();
-            menu.Opened+=(s,e)=>
-            {
-                menu.Items.Clear();
-                foreach(var c in g.Columns)
-                {
-                    string key=ColumnKey(c);if(!ColumnPrefs.CanHide(grid,key))continue;
-                    var item=new MenuItem{Header=(c.Header as string)??key,IsCheckable=true,IsChecked=c.Visibility==Visibility.Visible,StaysOpenOnClick=true,Tag="col:"+grid+":"+key};
-                    // Checked / Unchecked, not Click: keyboard, UI Automation Toggle and mouse all change IsChecked, but only the mouse raises Click.
-                    string k=key;item.Checked+=(s2,e2)=>SetColumnVisible(grid,k,true);item.Unchecked+=(s2,e2)=>SetColumnVisible(grid,k,false);menu.Items.Add(item);
-                }
-                menu.Items.Add(new Separator());
-                var all=new MenuItem{Header=Lang.T("Show all columns"),Tag="col:"+grid+":*"};
-                all.Click+=(s2,e2)=>{var next=HiddenColumns;next.RemoveWhere(x=>x.StartsWith(grid+":",StringComparison.Ordinal));ApplyColumns(next);var cb=ColumnsChanged;if(cb!=null)cb(HiddenColumns);};
-                menu.Items.Add(all);
-                var note=new MenuItem{Header=Lang.T("Follow tick, state, Off / Flat, Qty and connection are always shown"),IsEnabled=false};menu.Items.Add(note);
-            };
-            return menu;
-        }
-        void AttachColumnMenu(string grid,DataGrid g,Panel bar)
-        {
-            var menu=ColumnMenu(grid,g);
-            var hs=new Style(typeof(DataGridColumnHeader),g.ColumnHeaderStyle);hs.Setters.Add(new Setter(FrameworkElement.ContextMenuProperty,menu));g.ColumnHeaderStyle=hs;
-            // Add to each column's own header style (keeps its tooltip setter first-level); wrap only a style that is already sealed.
-            foreach(var c in g.Columns)if(c.HeaderStyle!=null){if(!c.HeaderStyle.IsSealed)c.HeaderStyle.Setters.Add(new Setter(FrameworkElement.ContextMenuProperty,menu));else{var own=new Style(typeof(DataGridColumnHeader),c.HeaderStyle);own.Setters.Add(new Setter(FrameworkElement.ContextMenuProperty,menu));c.HeaderStyle=own;}}
-            Button b=null;b=Button(Lang.T("Columns"),()=>{menu.PlacementTarget=b;menu.Placement=PlacementMode.Bottom;menu.IsOpen=true;});
-            b.FontSize=12;b.Height=30;b.MinWidth=0;b.Padding=new Thickness(9,0,9,0);b.Margin=new Thickness(8,0,4,6);b.Tag="columns:"+grid;
-            string tip=Lang.T("Show or hide columns (also: right-click a column header). Saved for next time.");b.ToolTip=tip;System.Windows.Automation.AutomationProperties.SetName(b,tip);
-            bar.Children.Add(b);
-        }
-        internal ContextMenu ColumnMenuFor(string grid){var g=grid==ColumnPrefs.Copy?AccountGrid:RiskGrid;var hs=g.Columns.Select(c=>c.HeaderStyle).FirstOrDefault(x=>x!=null);if(hs==null)return null;foreach(var st in hs.Setters.OfType<Setter>())if(st.Property==FrameworkElement.ContextMenuProperty)return st.Value as ContextMenu;var bs=hs.BasedOn;while(bs!=null){foreach(var st in bs.Setters.OfType<Setter>())if(st.Property==FrameworkElement.ContextMenuProperty)return st.Value as ContextMenu;bs=bs.BasedOn;}return null;}
-        internal Action<int> AvgWarnChanged;
-        internal TextBox AvgWarnBox;
-        public int AvgWarnTicks { get; private set; } = DisplayPrefs.DefaultAvgWarnTicks;
-        public void SetAvgWarnTicks(int ticks){int n;if(!DisplayPrefs.TryParseTicks(ticks.ToString(CultureInfo.InvariantCulture),out n))return;AvgWarnTicks=n;if(AvgWarnBox!=null)AvgWarnBox.Text=n.ToString(CultureInfo.InvariantCulture);}
-        internal CheckBox AskBox(string kind){return kind==ConfirmPrefs.Start?AskStartBox:kind==ConfirmPrefs.Resume?AskResumeBox:kind==ConfirmPrefs.FlatOne?AskFlatOneBox:kind==ConfirmPrefs.FlattenScope?AskFlattenBox:null;}
-        readonly ICollectionView view;
-        TextBox search;
-        ComboBox filter;
-        TextBlock summary,selection;TextBlock adviceLine,lockedLine;
-        TextBlock cardCopying,cardLocked,cardUnprotected,cardPnl;
-        StackPanel issuesLines;
-        ComboBox bulkField,bulkValueCombo;TextBox bulkValue;
-        readonly bool demo;
-        readonly List<Button> editButtons=new List<Button>(); Panel bulkBar;
-        bool editable=true;
-        public string SearchText {get{return search.Text;}set{search.Text=value;}}
-        public int VisibleCount {get{return view.Cast<AccountRow>().Count();}}
-        public int LockedCount {get{return Rows.Count(r=>r.Role!="Leader"&&r.Latch.Locked);}}
-        public string LockedText {get{int n=LockedCount;return n==0?"":Lang.F("● {0} LOCKED · check NinjaTrader, then review each reason",n);}}
-        public int AdviceCount {get{return Rows.Count(r=>r.Role!="Leader"&&r.Advice.Length>0);}}
-        public string AdviceText {get{int n=AdviceCount;return n==0?"":Lang.F("⚠ {0} account(s) with a settings note · hover State",n);}}
-        static Brush Brush(string c){var b=(Brush)new BrushConverter().ConvertFromString(c);b.Freeze();return b;}
-        public static readonly Brush Ink=Brush("#ECEAF1"),Muted=Brush("#AAA4B5"),Panel=Brush("#201E29"),Line=Brush("#35313F"),Accent=Brush("#D8C1A1"),Canvas=Brush("#17161F"),Good=Brush("#83C7A3"),Warn=Brush("#D8B87C"),Bad=Brush("#D98792"),Off=Brush("#00514C5C");
-        static TextBlock Text(string s,double size=12,Brush color=null){return new TextBlock{Text=s,FontSize=size,Foreground=color??Ink,VerticalAlignment=VerticalAlignment.Center};}
-        static Button Button(string s,Action action,bool primary=false)
-        {
-            var b=new Button{Style=new Style(typeof(Button)),MinWidth=0,MinHeight=0,FontSize=13,Content=s,Padding=new Thickness(12,6,12,6),Margin=new Thickness(0,0,6,0),Background=primary?Accent:Panel,Foreground=primary?Canvas:Ink,BorderBrush=Line,Cursor=System.Windows.Input.Cursors.Hand};
-            var t=new ControlTemplate(typeof(Button));var border=new FrameworkElementFactory(typeof(Border));border.SetValue(Border.CornerRadiusProperty,new CornerRadius(5));border.SetValue(Border.BackgroundProperty,new TemplateBindingExtension(Control.BackgroundProperty));border.SetValue(Border.BorderBrushProperty,new TemplateBindingExtension(Control.BorderBrushProperty));border.SetValue(Border.BorderThicknessProperty,new Thickness(1));
-            var content=new FrameworkElementFactory(typeof(ContentPresenter));content.SetValue(FrameworkElement.MarginProperty,new TemplateBindingExtension(Control.PaddingProperty));content.SetValue(FrameworkElement.HorizontalAlignmentProperty,HorizontalAlignment.Center);content.SetValue(FrameworkElement.VerticalAlignmentProperty,VerticalAlignment.Center);border.AppendChild(content);t.VisualTree=border;b.Template=t;
-            b.MouseEnter+=(o,e)=>b.BorderBrush=Accent;b.MouseLeave+=(o,e)=>b.BorderBrush=Line;b.GotKeyboardFocus+=(o,e)=>b.BorderBrush=Accent;b.LostKeyboardFocus+=(o,e)=>b.BorderBrush=Line;b.IsEnabledChanged+=(o,e)=>b.Opacity=b.IsEnabled?1:0.45;b.Click+=(o,e)=>action();return b;
-        }
-        Button Icon(string glyph,string tip,string tag,Action action,bool edits=false)
-        {
-            var b=Button(glyph,action);b.FontFamily=new FontFamily("Segoe Fluent Icons, Segoe MDL2 Assets");b.FontSize=15;b.Width=32;b.Height=30;b.Padding=new Thickness(0);b.ToolTip=tip;b.Tag=tag;
-            System.Windows.Automation.AutomationProperties.SetName(b,tip);ToolTipService.SetShowOnDisabled(b,true);
-            if(edits)editButtons.Add(b);return b;
-        }
-        // Text-labelled tool button for bulk actions: never reuses a glyph from Flatten / untick.
-        Button TextTool(string label,string tip,string tag,Action action)
-        {
-            var b=Button(label,action);b.FontSize=12;b.Height=30;b.MinWidth=0;b.Padding=new Thickness(9,0,9,0);b.Margin=new Thickness(0,0,4,0);b.ToolTip=tip;b.Tag=tag;
-            System.Windows.Automation.AutomationProperties.SetName(b,tip);ToolTipService.SetShowOnDisabled(b,true);editButtons.Add(b);return b;
-        }
-        // Text-labelled tool button that is NOT an edit button (stays enabled while a session is attached): log export.
-        Button TextToolFree(string label,string tip,string tag,Action action)
-        {
-            var b=Button(label,action);b.FontSize=12;b.Height=30;b.MinWidth=0;b.Padding=new Thickness(9,0,9,0);b.Margin=new Thickness(0,0,4,0);b.ToolTip=tip;b.Tag=tag;
-            System.Windows.Automation.AutomationProperties.SetName(b,tip);ToolTipService.SetShowOnDisabled(b,true);return b;
-        }
-        static TextBox Input(string text,double width){return new TextBox{Style=new Style(typeof(TextBox)),MinWidth=0,MinHeight=0,FontSize=13,Text=text,Width=width,Padding=new Thickness(8,5,8,5),Margin=new Thickness(0,0,8,0),Background=Panel,Foreground=Ink,BorderBrush=Line,VerticalContentAlignment=VerticalAlignment.Center};}
-        // Flat dark template for the drop-down arrow. WPF's default template paints a white / light-blue fill on hover and when disabled; NinjaTrader's own controls never do.
-        static ControlTemplate ComboToggleTemplate()
-        {
-            var t=new ControlTemplate(typeof(System.Windows.Controls.Primitives.ToggleButton));
-            var b=new FrameworkElementFactory(typeof(Border),"Face");b.SetValue(Border.BackgroundProperty,Panel);b.SetValue(Border.BorderBrushProperty,Line);b.SetValue(Border.BorderThicknessProperty,new Thickness(1));
-            var p=new FrameworkElementFactory(typeof(ContentPresenter));p.SetValue(FrameworkElement.HorizontalAlignmentProperty,HorizontalAlignment.Right);p.SetValue(FrameworkElement.VerticalAlignmentProperty,VerticalAlignment.Center);p.SetValue(FrameworkElement.MarginProperty,new Thickness(0,0,8,0));
-            b.AppendChild(p);t.VisualTree=b;
-            var hover=new Trigger{Property=UIElement.IsMouseOverProperty,Value=true};hover.Setters.Add(new Setter(Border.BorderBrushProperty,Accent,"Face"));t.Triggers.Add(hover);
-            var off=new Trigger{Property=UIElement.IsEnabledProperty,Value=false};off.Setters.Add(new Setter(Control.ForegroundProperty,Muted));t.Triggers.Add(off);
-            return t;
-        }
-        internal static ComboBox Combo(double width)
-        {
-            var c=new ComboBox{Style=new Style(typeof(ComboBox)),MinWidth=0,MinHeight=0,FontSize=13,Width=width,Margin=new Thickness(0,0,8,0),Padding=new Thickness(8,5,8,5),Background=Panel,Foreground=Ink,BorderBrush=Line};
-            var t=new ControlTemplate(typeof(ComboBox));var g=new FrameworkElementFactory(typeof(Grid));
-            var toggle=new FrameworkElementFactory(typeof(ToggleButton));toggle.SetValue(Control.BackgroundProperty,Panel);toggle.SetValue(Control.BorderBrushProperty,Line);toggle.SetValue(Control.ForegroundProperty,Ink);toggle.SetValue(ContentControl.ContentProperty,"▾");toggle.SetValue(Control.TemplateProperty,ComboToggleTemplate());toggle.SetValue(Control.HorizontalContentAlignmentProperty,HorizontalAlignment.Right);toggle.SetValue(Control.PaddingProperty,new Thickness(8,5,8,5));toggle.SetBinding(ToggleButton.IsCheckedProperty,new Binding("IsDropDownOpen"){RelativeSource=new RelativeSource(RelativeSourceMode.TemplatedParent),Mode=BindingMode.TwoWay});g.AppendChild(toggle);
-            var selected=new FrameworkElementFactory(typeof(ContentPresenter));selected.SetValue(FrameworkElement.MarginProperty,new Thickness(9,5,25,5));selected.SetValue(UIElement.IsHitTestVisibleProperty,false);selected.SetBinding(ContentPresenter.ContentProperty,new Binding("SelectionBoxItem"){RelativeSource=new RelativeSource(RelativeSourceMode.TemplatedParent)});g.AppendChild(selected);
-            var popup=new FrameworkElementFactory(typeof(Popup),"PART_Popup");popup.SetValue(Popup.PlacementProperty,PlacementMode.Bottom);popup.SetValue(Popup.AllowsTransparencyProperty,true);popup.SetBinding(Popup.IsOpenProperty,new Binding("IsDropDownOpen"){RelativeSource=new RelativeSource(RelativeSourceMode.TemplatedParent)});
-            var border=new FrameworkElementFactory(typeof(Border));border.SetValue(Border.BackgroundProperty,Panel);border.SetValue(Border.BorderBrushProperty,Line);border.SetValue(Border.BorderThicknessProperty,new Thickness(1));border.SetBinding(FrameworkElement.MinWidthProperty,new Binding("ActualWidth"){RelativeSource=new RelativeSource(RelativeSourceMode.TemplatedParent)});var scroll=new FrameworkElementFactory(typeof(ScrollViewer));scroll.SetValue(FrameworkElement.MaxHeightProperty,300.0);scroll.AppendChild(new FrameworkElementFactory(typeof(ItemsPresenter)));border.AppendChild(scroll);popup.AppendChild(border);g.AppendChild(popup);t.VisualTree=g;c.Template=t;return c;
-        }
-        static Style TabStyle()
-        {
-            var s=new Style(typeof(TabItem));s.Setters.Add(new Setter(Control.ForegroundProperty,Muted));s.Setters.Add(new Setter(Control.BackgroundProperty,Canvas));s.Setters.Add(new Setter(Control.PaddingProperty,new Thickness(18,9,18,9)));
-            var t=new ControlTemplate(typeof(TabItem));var border=new FrameworkElementFactory(typeof(Border));border.SetValue(Border.BackgroundProperty,new TemplateBindingExtension(Control.BackgroundProperty));border.SetValue(Border.BorderBrushProperty,new TemplateBindingExtension(Control.BorderBrushProperty));border.SetValue(Border.BorderThicknessProperty,new Thickness(0,0,0,2));var p=new FrameworkElementFactory(typeof(ContentPresenter));p.SetValue(ContentPresenter.ContentSourceProperty,"Header");p.SetValue(FrameworkElement.MarginProperty,new TemplateBindingExtension(Control.PaddingProperty));border.AppendChild(p);t.VisualTree=border;s.Setters.Add(new Setter(Control.TemplateProperty,t));
-            var selected=new Trigger{Property=TabItem.IsSelectedProperty,Value=true};selected.Setters.Add(new Setter(Control.ForegroundProperty,Ink));selected.Setters.Add(new Setter(Control.BorderBrushProperty,Accent));selected.Setters.Add(new Setter(Control.BackgroundProperty,Panel));s.Triggers.Add(selected);return s;
-        }
-        static DataGrid GridTable()
-        {
-            var g=new DataGrid{AutoGenerateColumns=false,CanUserAddRows=false,CanUserDeleteRows=false,SelectionMode=DataGridSelectionMode.Extended,SelectionUnit=DataGridSelectionUnit.FullRow,EnableRowVirtualization=true,EnableColumnVirtualization=true,RowHeight=28,HeadersVisibility=DataGridHeadersVisibility.Column,Background=Canvas,Foreground=Ink,BorderBrush=Line,GridLinesVisibility=DataGridGridLinesVisibility.Horizontal,HorizontalGridLinesBrush=Brush("#292632"),AlternatingRowBackground=Brush("#1D1B25"),RowBackground=Canvas,FontSize=13,CanUserSortColumns=true,FrozenColumnCount=2};
-            VirtualizingPanel.SetVirtualizationMode(g,VirtualizationMode.Recycling);ScrollViewer.SetCanContentScroll(g,true);VirtualizingPanel.SetIsVirtualizingWhenGrouping(g,true);
-            var cell=new Style(typeof(DataGridCell));cell.Setters.Add(new Setter(Control.BorderThicknessProperty,new Thickness(0)));cell.Setters.Add(new Setter(Control.PaddingProperty,new Thickness(9,0,9,0)));cell.Setters.Add(new Setter(Control.ForegroundProperty,Ink));var sel=new Trigger{Property=DataGridCell.IsSelectedProperty,Value=true};sel.Setters.Add(new Setter(Control.BackgroundProperty,Brush("#383043")));sel.Setters.Add(new Setter(Control.ForegroundProperty,Ink));cell.Triggers.Add(sel);g.CellStyle=cell;
-            var row=new Style(typeof(DataGridRow));row.Setters.Add(new Setter(Control.ForegroundProperty,Ink));var hover=new Trigger{Property=UIElement.IsMouseOverProperty,Value=true};hover.Setters.Add(new Setter(Control.BackgroundProperty,Panel));row.Triggers.Add(hover);g.RowStyle=row;
-            var h=new Style(typeof(DataGridColumnHeader));h.Setters.Add(new Setter(Control.BackgroundProperty,Panel));h.Setters.Add(new Setter(Control.ForegroundProperty,Muted));h.Setters.Add(new Setter(Control.FontSizeProperty,12.0));h.Setters.Add(new Setter(Control.PaddingProperty,new Thickness(9,8,9,8)));h.Setters.Add(new Setter(Control.BorderBrushProperty,Line));h.Setters.Add(new Setter(Control.BorderThicknessProperty,new Thickness(0,0,0,1)));g.ColumnHeaderStyle=h;
-            var edit=new Style(typeof(TextBox));edit.Setters.Add(new Setter(Control.BackgroundProperty,Panel));edit.Setters.Add(new Setter(Control.ForegroundProperty,Ink));edit.Setters.Add(new Setter(Control.BorderBrushProperty,Accent));g.Resources[typeof(TextBox)]=edit;return g;
-        }
-        static readonly System.Runtime.CompilerServices.ConditionalWeakTable<DataGridColumn,string> ColumnKeys=new System.Runtime.CompilerServices.ConditionalWeakTable<DataGridColumn,string>();
-        // English key of a column header: widths and tests use it, so switching language cannot break layout.
-        internal static string ColumnKey(DataGridColumn c){string k;return ColumnKeys.TryGetValue(c,out k)?k:(c.Header as string)??"";}
-        static void Key(DataGridColumn c,string english){string old;if(ColumnKeys.TryGetValue(c,out old))ColumnKeys.Remove(c);ColumnKeys.Add(c,english);}
-        static void Header(DataGrid g,DataGridColumn c,string tip){var h=new Style(typeof(DataGridColumnHeader),g.ColumnHeaderStyle);h.Setters.Add(new Setter(FrameworkElement.ToolTipProperty,tip));c.HeaderStyle=h;}
-        static void Column(DataGrid g,string title,string path,double width,bool ro,string tip,string format=null,bool number=false)
-        {
-            var c=new DataGridTextColumn{Header=Lang.T(title),SortMemberPath=path.EndsWith("Text")?path.Substring(0,path.Length-4):path,Binding=new Binding(path){Mode=ro?BindingMode.OneWay:BindingMode.TwoWay,StringFormat=format,UpdateSourceTrigger=UpdateSourceTrigger.LostFocus,ValidatesOnExceptions=!ro,ConverterCulture=CultureInfo.InvariantCulture},Width=width,IsReadOnly=ro};
-            var s=new Style(typeof(TextBlock));s.Setters.Add(new Setter(FrameworkElement.VerticalAlignmentProperty,VerticalAlignment.Center));s.Setters.Add(new Setter(FrameworkElement.MarginProperty,new Thickness(9,0,9,0)));if(number){var hs=new Style(typeof(DataGridColumnHeader),g.ColumnHeaderStyle);hs.Setters.Add(new Setter(Control.HorizontalContentAlignmentProperty,HorizontalAlignment.Right));g.Resources["NumericHeader"]=hs;s.Setters.Add(new Setter(TextBlock.TextAlignmentProperty,TextAlignment.Right));s.Setters.Add(new Setter(TextBlock.FontFamilyProperty,new FontFamily("Consolas")));}if(path=="Pnl")PnlColors(s);if(path=="Alias")s.Setters.Add(new Setter(FrameworkElement.ToolTipProperty,new Binding("Name")));c.ElementStyle=s;Key(c,title);Header(g,c,tip);if(number){var hs=new Style(typeof(DataGridColumnHeader),c.HeaderStyle);hs.Setters.Add(new Setter(Control.HorizontalContentAlignmentProperty,HorizontalAlignment.Right));c.HeaderStyle=hs;}g.Columns.Add(c);
-        }
-        // P/L text colour (user request): profit green, loss red, zero / no data muted. Same theme colours as the state lamps.
-        internal static void PnlColors(Style s)
-        {
-            s.Setters.Add(new Setter(TextBlock.ForegroundProperty,Muted));
-            var up=new DataTrigger{Binding=new Binding("PnlSign"),Value=1};up.Setters.Add(new Setter(TextBlock.ForegroundProperty,Good));s.Triggers.Add(up);
-            var down=new DataTrigger{Binding=new Binding("PnlSign"),Value=-1};down.Setters.Add(new Setter(TextBlock.ForegroundProperty,Bad));s.Triggers.Add(down);
-        }
-        static void RatioColumn(DataGrid g)
-        {
-            var input=new FrameworkElementFactory(typeof(TextBox));input.SetValue(FrameworkElement.TagProperty,"rowRatio");input.SetValue(Control.BackgroundProperty,Panel);input.SetValue(Control.ForegroundProperty,Ink);input.SetValue(Control.BorderBrushProperty,Line);input.SetValue(Control.BorderThicknessProperty,new Thickness(1));input.SetValue(Control.PaddingProperty,new Thickness(4,1,4,1));input.SetValue(FrameworkElement.MarginProperty,new Thickness(4,1,4,1));input.SetValue(FrameworkElement.MinWidthProperty,0.0);input.SetValue(Control.FontSizeProperty,13.0);input.SetValue(TextBox.TextAlignmentProperty,TextAlignment.Right);input.SetValue(Control.VerticalContentAlignmentProperty,VerticalAlignment.Center);
-            string tip=Lang.T("Ratio for THIS account only · finite > 0 · follower qty = floor(leader qty × ratio) · locked while attached");
-            input.SetValue(FrameworkElement.ToolTipProperty,tip);input.SetValue(System.Windows.Automation.AutomationProperties.NameProperty,tip);
-            input.SetBinding(TextBox.TextProperty,new Binding("RatioText"){Mode=BindingMode.TwoWay,UpdateSourceTrigger=UpdateSourceTrigger.LostFocus,ValidatesOnExceptions=true});
-            var style=new Style(typeof(TextBox));var locked=new DataTrigger{Binding=new Binding("IsReadOnly"){RelativeSource=new RelativeSource(RelativeSourceMode.FindAncestor,typeof(DataGrid),1)},Value=true};locked.Setters.Add(new Setter(UIElement.IsEnabledProperty,false));style.Triggers.Add(locked);input.SetValue(FrameworkElement.StyleProperty,style);
-            var c=new DataGridTemplateColumn{Header=Lang.T("Ratio"),SortMemberPath="Ratio",Width=65,CellTemplate=new DataTemplate{VisualTree=input}};Header(g,c,tip);Key(c,"Ratio");g.Columns.Add(c);
-        }
-        // Flat dark template for ordinary labelled check boxes (Grp, Dry run, dialog options). WPF's default draws a pure-white square.
-        internal static ControlTemplate PlainCheckTemplate()
-        {
-            var t=new ControlTemplate(typeof(CheckBox));var row=new FrameworkElementFactory(typeof(StackPanel));row.SetValue(StackPanel.OrientationProperty,Orientation.Horizontal);row.SetValue(System.Windows.Controls.Panel.BackgroundProperty,Brush("#00000000"));
-            var box=new FrameworkElementFactory(typeof(Border),"Box");box.SetValue(FrameworkElement.WidthProperty,15.0);box.SetValue(FrameworkElement.HeightProperty,15.0);box.SetValue(FrameworkElement.VerticalAlignmentProperty,VerticalAlignment.Center);box.SetValue(Border.CornerRadiusProperty,new CornerRadius(3));box.SetValue(Border.BackgroundProperty,Canvas);box.SetValue(Border.BorderBrushProperty,Muted);box.SetValue(Border.BorderThicknessProperty,new Thickness(1));
-            var mark=new FrameworkElementFactory(typeof(TextBlock),"Mark");mark.SetValue(TextBlock.TextProperty,"✓");mark.SetValue(TextBlock.FontSizeProperty,11.0);mark.SetValue(TextBlock.ForegroundProperty,Canvas);mark.SetValue(FrameworkElement.HorizontalAlignmentProperty,HorizontalAlignment.Center);mark.SetValue(FrameworkElement.VerticalAlignmentProperty,VerticalAlignment.Center);mark.SetValue(UIElement.VisibilityProperty,Visibility.Hidden);box.AppendChild(mark);row.AppendChild(box);
-            var text=new FrameworkElementFactory(typeof(ContentPresenter));text.SetValue(FrameworkElement.MarginProperty,new Thickness(7,0,0,0));text.SetValue(FrameworkElement.VerticalAlignmentProperty,VerticalAlignment.Center);text.SetValue(ContentPresenter.RecognizesAccessKeyProperty,true);row.AppendChild(text);t.VisualTree=row;
-            var on=new Trigger{Property=ToggleButton.IsCheckedProperty,Value=true};on.Setters.Add(new Setter(Border.BackgroundProperty,Accent,"Box"));on.Setters.Add(new Setter(Border.BorderBrushProperty,Accent,"Box"));on.Setters.Add(new Setter(UIElement.VisibilityProperty,Visibility.Visible,"Mark"));t.Triggers.Add(on);
-            var hover=new Trigger{Property=UIElement.IsMouseOverProperty,Value=true};hover.Setters.Add(new Setter(Border.BorderBrushProperty,Accent,"Box"));t.Triggers.Add(hover);
-            var focus=new Trigger{Property=UIElement.IsKeyboardFocusedProperty,Value=true};focus.Setters.Add(new Setter(Border.BorderBrushProperty,Accent,"Box"));t.Triggers.Add(focus);
-            var off=new Trigger{Property=UIElement.IsEnabledProperty,Value=false};off.Setters.Add(new Setter(UIElement.OpacityProperty,0.45));t.Triggers.Add(off);
-            return t;
-        }
-        static ControlTemplate FollowTemplate()
-        {
-            var t=new ControlTemplate(typeof(CheckBox));var hit=new FrameworkElementFactory(typeof(Grid));hit.SetValue(FrameworkElement.WidthProperty,32.0);hit.SetValue(FrameworkElement.HeightProperty,26.0);hit.SetValue(System.Windows.Controls.Panel.BackgroundProperty,Brush("#00000000"));var box=new FrameworkElementFactory(typeof(Border),"TickBox");box.SetValue(FrameworkElement.WidthProperty,17.0);box.SetValue(FrameworkElement.HeightProperty,17.0);box.SetValue(FrameworkElement.HorizontalAlignmentProperty,HorizontalAlignment.Center);box.SetValue(FrameworkElement.VerticalAlignmentProperty,VerticalAlignment.Center);box.SetValue(Border.CornerRadiusProperty,new CornerRadius(4));box.SetValue(Border.BackgroundProperty,Canvas);box.SetValue(Border.BorderBrushProperty,Muted);box.SetValue(Border.BorderThicknessProperty,new Thickness(1));var mark=new FrameworkElementFactory(typeof(TextBlock),"Mark");mark.SetValue(TextBlock.TextProperty,"✓");mark.SetValue(TextBlock.FontSizeProperty,12.0);mark.SetValue(TextBlock.ForegroundProperty,Canvas);mark.SetValue(FrameworkElement.HorizontalAlignmentProperty,HorizontalAlignment.Center);mark.SetValue(FrameworkElement.VerticalAlignmentProperty,VerticalAlignment.Center);mark.SetValue(UIElement.VisibilityProperty,Visibility.Hidden);box.AppendChild(mark);hit.AppendChild(box);t.VisualTree=hit;var on=new Trigger{Property=ToggleButton.IsCheckedProperty,Value=true};on.Setters.Add(new Setter(Border.BackgroundProperty,Accent,"TickBox"));on.Setters.Add(new Setter(Border.BorderBrushProperty,Accent,"TickBox"));on.Setters.Add(new Setter(UIElement.VisibilityProperty,Visibility.Visible,"Mark"));t.Triggers.Add(on);var disabled=new Trigger{Property=UIElement.IsEnabledProperty,Value=false};disabled.Setters.Add(new Setter(UIElement.OpacityProperty,0.45,"TickBox"));t.Triggers.Add(disabled);var focus=new Trigger{Property=UIElement.IsKeyboardFocusedProperty,Value=true};focus.Setters.Add(new Setter(Border.BorderBrushProperty,Ink,"TickBox"));focus.Setters.Add(new Setter(Border.BorderThicknessProperty,new Thickness(2),"TickBox"));t.Triggers.Add(focus);return t;
-        }
-        static void TickColumn(DataGrid g)
-        {
-            var tick=new FrameworkElementFactory(typeof(CheckBox));tick.SetValue(FrameworkElement.HorizontalAlignmentProperty,HorizontalAlignment.Center);tick.SetValue(FrameworkElement.VerticalAlignmentProperty,VerticalAlignment.Center);tick.SetValue(FrameworkElement.TagProperty,"follow");tick.SetValue(Control.TemplateProperty,FollowTemplate());tick.SetValue(System.Windows.Automation.AutomationProperties.NameProperty,Lang.T("Follow account; untick stops new entries"));tick.SetValue(FrameworkElement.ToolTipProperty,Lang.T("Explicit follow / OFF · pending cancels and latch may block re-enable"));tick.SetBinding(ToggleButton.IsCheckedProperty,new Binding("Enabled"){Mode=BindingMode.TwoWay,UpdateSourceTrigger=UpdateSourceTrigger.PropertyChanged});var style=new Style(typeof(CheckBox));style.Setters.Add(new Setter(UIElement.IsEnabledProperty,new Binding("CanFollow")));tick.SetValue(FrameworkElement.StyleProperty,style);
-            var c=new DataGridTemplateColumn{Header=Lang.T("On"),Width=40,CellTemplate=new DataTemplate{VisualTree=tick},SortMemberPath="Enabled"};Header(g,c,Lang.T("Follower enabled · one click"));Key(c,"On");g.Columns.Add(c);
-        }
-        static void AccountColumn(DataGrid g)
-        {
-            var line=new FrameworkElementFactory(typeof(DockPanel));line.SetValue(FrameworkElement.VerticalAlignmentProperty,VerticalAlignment.Center);line.SetValue(FrameworkElement.MarginProperty,new Thickness(9,0,9,0));line.SetBinding(FrameworkElement.ToolTipProperty,new Binding("Name"));line.SetBinding(System.Windows.Automation.AutomationProperties.NameProperty,new Binding("Name"));var suffix=new FrameworkElementFactory(typeof(TextBlock));suffix.SetValue(DockPanel.DockProperty,Dock.Right);suffix.SetBinding(TextBlock.TextProperty,new Binding("AccountSuffix"){Mode=BindingMode.OneWay});suffix.SetValue(TextBlock.ForegroundProperty,Ink);suffix.SetValue(TextBlock.FontWeightProperty,FontWeights.SemiBold);line.AppendChild(suffix);var prefix=new FrameworkElementFactory(typeof(TextBlock));prefix.SetBinding(TextBlock.TextProperty,new Binding("AccountPrefix"){Mode=BindingMode.OneWay});prefix.SetValue(TextBlock.ForegroundProperty,Muted);prefix.SetValue(TextBlock.TextTrimmingProperty,TextTrimming.CharacterEllipsis);line.AppendChild(prefix);var c=new DataGridTemplateColumn{Header=Lang.T("Acct"),Width=new DataGridLength(1,DataGridLengthUnitType.Star),MinWidth=175,SortMemberPath="Name",IsReadOnly=true,CellTemplate=new DataTemplate{VisualTree=line}};Header(g,c,Lang.T("Exact broker identity · full name on hover · differing suffix emphasized"));Key(c,"Acct");g.Columns.Add(c);
-        }
-        static void StateColumn(DataGrid g)
-        {
-            var border=new FrameworkElementFactory(typeof(Border));border.SetValue(FrameworkElement.MarginProperty,new Thickness(5,4,5,4));border.SetValue(Border.CornerRadiusProperty,new CornerRadius(4));border.SetValue(Border.BackgroundProperty,Panel);border.SetBinding(FrameworkElement.ToolTipProperty,new Binding("StateDetail"));var text=new FrameworkElementFactory(typeof(TextBlock));text.SetBinding(TextBlock.TextProperty,new Binding("StateText"));text.SetBinding(TextBlock.ForegroundProperty,new Binding("StateInk"));text.SetValue(TextBlock.FontSizeProperty,11.0);text.SetValue(TextBlock.FontWeightProperty,FontWeights.Medium);text.SetValue(FrameworkElement.HorizontalAlignmentProperty,HorizontalAlignment.Center);text.SetValue(FrameworkElement.VerticalAlignmentProperty,VerticalAlignment.Center);border.AppendChild(text);var c=new DataGridTemplateColumn{Header=Lang.T("State"),Width=96,IsReadOnly=true,SortMemberPath="StateLabel",CellTemplate=new DataTemplate{VisualTree=border}};Header(g,c,Lang.T("Observed copy state, NOT connection or follower selection"));Key(c,"State");g.Columns.Add(c);
-        }
-        static ControlTemplate AtmTemplate()
-        {
-            var t=new ControlTemplate(typeof(CheckBox));var border=new FrameworkElementFactory(typeof(Border),"Switch");border.SetValue(Border.CornerRadiusProperty,new CornerRadius(4));border.SetValue(Border.BackgroundProperty,Canvas);border.SetValue(Border.BorderBrushProperty,Line);border.SetValue(Border.BorderThicknessProperty,new Thickness(1));border.SetValue(FrameworkElement.WidthProperty,38.0);border.SetValue(FrameworkElement.HeightProperty,20.0);var text=new FrameworkElementFactory(typeof(TextBlock),"Label");text.SetValue(TextBlock.TextProperty,Lang.T("Off"));text.SetValue(TextBlock.FontSizeProperty,11.0);text.SetValue(TextBlock.ForegroundProperty,Warn);text.SetValue(FrameworkElement.HorizontalAlignmentProperty,HorizontalAlignment.Center);text.SetValue(FrameworkElement.VerticalAlignmentProperty,VerticalAlignment.Center);border.AppendChild(text);t.VisualTree=border;var on=new Trigger{Property=ToggleButton.IsCheckedProperty,Value=true};on.Setters.Add(new Setter(TextBlock.TextProperty,Lang.T("On"),"Label"));on.Setters.Add(new Setter(TextBlock.ForegroundProperty,Ink,"Label"));on.Setters.Add(new Setter(Border.BackgroundProperty,Panel,"Switch"));t.Triggers.Add(on);var focus=new Trigger{Property=UIElement.IsKeyboardFocusedProperty,Value=true};focus.Setters.Add(new Setter(Border.BorderBrushProperty,Accent,"Switch"));t.Triggers.Add(focus);var disabled=new Trigger{Property=UIElement.IsEnabledProperty,Value=false};disabled.Setters.Add(new Setter(UIElement.OpacityProperty,0.45,"Switch"));t.Triggers.Add(disabled);return t;
-        }
-        // Per-account "flatten once when Tgt / DLL is hit". Same disabled/locked rules as the ATM tick.
-        static void FlatOnLimitColumn(DataGrid g)
-        {
-            var tick=new FrameworkElementFactory(typeof(CheckBox));tick.SetValue(FrameworkElement.TagProperty,"limitFlat");tick.SetValue(Control.TemplateProperty,AtmTemplate());
-            string tip=Lang.T("Flat at limit: when this account hits its Tgt or DLL, flatten it ONCE (never retried). Off = only lock and stop copying.");
-            tick.SetValue(System.Windows.Automation.AutomationProperties.NameProperty,tip);tick.SetValue(FrameworkElement.ToolTipProperty,tip);
-            tick.SetValue(FrameworkElement.HorizontalAlignmentProperty,HorizontalAlignment.Center);tick.SetValue(FrameworkElement.VerticalAlignmentProperty,VerticalAlignment.Center);
-            tick.SetBinding(ToggleButton.IsCheckedProperty,new Binding("FlatOnLimit"){Mode=BindingMode.TwoWay,UpdateSourceTrigger=UpdateSourceTrigger.PropertyChanged});
-            var style=new Style(typeof(CheckBox));style.Setters.Add(new Setter(UIElement.IsEnabledProperty,new Binding("CanFollow")));
-            var locked=new DataTrigger{Binding=new Binding("IsReadOnly"){RelativeSource=new RelativeSource(RelativeSourceMode.FindAncestor,typeof(DataGrid),1)},Value=true};locked.Setters.Add(new Setter(UIElement.IsEnabledProperty,false));style.Triggers.Add(locked);
-            tick.SetValue(FrameworkElement.StyleProperty,style);
-            var c=new DataGridTemplateColumn{Header=Lang.T("Flat@Lim"),Width=74,SortMemberPath="FlatOnLimit",CellTemplate=new DataTemplate{VisualTree=tick}};Header(g,c,tip);Key(c,"FlatLim");g.Columns.Add(c);
-        }
-        static void AutoRefollowColumn(DataGrid g)
-        {
-            var tick=new FrameworkElementFactory(typeof(CheckBox));tick.SetValue(FrameworkElement.TagProperty,"autoRefollow");tick.SetValue(Control.TemplateProperty,AtmTemplate());
-            string tip=Lang.T("Auto re-follow: after this account's copied exit completes and the leader is flat, tick it again automatically. Only later new entries are copied. Off = re-tick by hand.");
-            tick.SetValue(System.Windows.Automation.AutomationProperties.NameProperty,tip);tick.SetValue(FrameworkElement.ToolTipProperty,tip);
-            tick.SetValue(FrameworkElement.HorizontalAlignmentProperty,HorizontalAlignment.Center);tick.SetValue(FrameworkElement.VerticalAlignmentProperty,VerticalAlignment.Center);
-            tick.SetBinding(ToggleButton.IsCheckedProperty,new Binding("AutoRefollow"){Mode=BindingMode.TwoWay,UpdateSourceTrigger=UpdateSourceTrigger.PropertyChanged});
-            var style=new Style(typeof(CheckBox));style.Setters.Add(new Setter(UIElement.IsEnabledProperty,new Binding("CanFollow")));
-            var locked=new DataTrigger{Binding=new Binding("IsReadOnly"){RelativeSource=new RelativeSource(RelativeSourceMode.FindAncestor,typeof(DataGrid),1)},Value=true};locked.Setters.Add(new Setter(UIElement.IsEnabledProperty,false));style.Triggers.Add(locked);
-            tick.SetValue(FrameworkElement.StyleProperty,style);
-            var c=new DataGridTemplateColumn{Header=Lang.T("Re-follow"),Width=74,SortMemberPath="AutoRefollow",CellTemplate=new DataTemplate{VisualTree=tick}};Header(g,c,tip);Key(c,"AutoRefollow");g.Columns.Add(c);
-        }
-        static void AtmColumn(DataGrid g)
-        {
-            var tick=new FrameworkElementFactory(typeof(CheckBox));tick.SetValue(FrameworkElement.TagProperty,"atm");tick.SetValue(Control.TemplateProperty,AtmTemplate());tick.SetValue(System.Windows.Automation.AutomationProperties.NameProperty,Lang.T("Per-account ATM exit mirroring"));tick.SetValue(FrameworkElement.HorizontalAlignmentProperty,HorizontalAlignment.Center);tick.SetValue(FrameworkElement.VerticalAlignmentProperty,VerticalAlignment.Center);tick.SetValue(FrameworkElement.ToolTipProperty,Lang.T("Per-account ATM exit mirroring, NOT a native ATM clone. OFF ignores non-market SL / TP: follower can be unprotected. Market closes still copy. Frozen while attached."));tick.SetBinding(ToggleButton.IsCheckedProperty,new Binding("CopyAtm"){Mode=BindingMode.TwoWay,UpdateSourceTrigger=UpdateSourceTrigger.PropertyChanged});var style=new Style(typeof(CheckBox));style.Setters.Add(new Setter(UIElement.IsEnabledProperty,new Binding("CanFollow")));var locked=new DataTrigger{Binding=new Binding("IsReadOnly"){RelativeSource=new RelativeSource(RelativeSourceMode.FindAncestor,typeof(DataGrid),1)},Value=true};locked.Setters.Add(new Setter(UIElement.IsEnabledProperty,false));style.Triggers.Add(locked);tick.SetValue(FrameworkElement.StyleProperty,style);var c=new DataGridTemplateColumn{Header=Lang.T("ATM"),Width=56,SortMemberPath="CopyAtm",CellTemplate=new DataTemplate{VisualTree=tick}};Header(g,c,Lang.T("Independent ATM exit mirror · OFF can leave exposure unprotected"));Key(c,"ATM");g.Columns.Add(c);
-        }
-        static ControlTemplate OffTemplate()
-        {
-            var t=new ControlTemplate(typeof(Button));var border=new FrameworkElementFactory(typeof(Border),"Power");border.SetValue(Border.CornerRadiusProperty,new CornerRadius(4));border.SetValue(Border.BackgroundProperty,Panel);border.SetValue(Border.BorderThicknessProperty,new Thickness(1));border.SetValue(Border.BorderBrushProperty,Line);border.SetValue(FrameworkElement.WidthProperty,28.0);border.SetValue(FrameworkElement.HeightProperty,22.0);var p=new FrameworkElementFactory(typeof(ContentPresenter));p.SetValue(FrameworkElement.HorizontalAlignmentProperty,HorizontalAlignment.Center);p.SetValue(FrameworkElement.VerticalAlignmentProperty,VerticalAlignment.Center);border.AppendChild(p);t.VisualTree=border;var disabled=new Trigger{Property=UIElement.IsEnabledProperty,Value=false};disabled.Setters.Add(new Setter(UIElement.OpacityProperty,0.35,"Power"));t.Triggers.Add(disabled);var hover=new Trigger{Property=UIElement.IsMouseOverProperty,Value=true};hover.Setters.Add(new Setter(Border.BorderBrushProperty,Bad,"Power"));t.Triggers.Add(hover);var focus=new Trigger{Property=UIElement.IsKeyboardFocusedProperty,Value=true};focus.Setters.Add(new Setter(Border.BorderBrushProperty,Accent,"Power"));t.Triggers.Add(focus);return t;
-        }
-        static void OffColumn(DataGrid g)
-        {
-            var button=new FrameworkElementFactory(typeof(Button));CompactCellButton(button,32);button.SetValue(ContentControl.ContentProperty,"\uE7E8");button.SetValue(FrameworkElement.TagProperty,"off");button.SetValue(Control.FontFamilyProperty,new FontFamily("Segoe Fluent Icons, Segoe MDL2 Assets"));button.SetValue(Control.BackgroundProperty,Panel);button.SetValue(Control.ForegroundProperty,Bad);button.SetValue(Control.BorderBrushProperty,Line);button.SetValue(Control.PaddingProperty,new Thickness(4,1,4,1));button.SetValue(Control.TemplateProperty,OffTemplate());button.SetValue(FrameworkElement.ToolTipProperty,Lang.T("OFF: block new entries / request owned entry cancellation; retain exits. Pending fills may still occur. Explicit follow required again; latch remains."));button.SetValue(System.Windows.Automation.AutomationProperties.NameProperty,Lang.T("Stop following this account"));button.SetBinding(UIElement.IsEnabledProperty,new Binding("CanFollow"));button.AddHandler(ButtonBase.ClickEvent,new RoutedEventHandler((s,e)=>{var r=(s as FrameworkElement).DataContext as AccountRow;if(r!=null)r.Enabled=false;e.Handled=true;}));var c=new DataGridTemplateColumn{Header=Lang.T("Off"),Width=42,IsReadOnly=true,CellTemplate=new DataTemplate{VisualTree=button}};Header(g,c,Lang.T("One-click OFF is not Flatten; current positions / SL / TP remain"));Key(c,"Off");g.Columns.Add(c);
-        }
-        void FlatColumn(DataGrid g)
-        {
-            var button=new FrameworkElementFactory(typeof(Button));CompactCellButton(button,44);
-            button.SetValue(ContentControl.ContentProperty,Lang.T("Flat"));button.SetValue(FrameworkElement.TagProperty,"flat");
-            button.SetValue(Control.BackgroundProperty,Panel);button.SetValue(Control.ForegroundProperty,Bad);button.SetValue(Control.BorderBrushProperty,Line);button.SetValue(Control.FontSizeProperty,11.0);button.SetValue(Control.PaddingProperty,new Thickness(2,1,2,1));
-            button.SetValue(Control.TemplateProperty,FlatTemplate());
-            button.SetValue(FrameworkElement.ToolTipProperty,Lang.T("FLAT this account only: cancels its working orders and closes its position in the session instrument after you confirm. Other accounts keep copying. The account goes OFF; re-follow explicitly. Sent once, never retried."));
-            button.SetValue(System.Windows.Automation.AutomationProperties.NameProperty,Lang.T("Flatten this account only"));
-            button.SetBinding(UIElement.IsEnabledProperty,new Binding("CanFlat"));
-            button.AddHandler(ButtonBase.ClickEvent,new RoutedEventHandler((s,e)=>{e.Handled=true;if(demo)return;var r=(s as FrameworkElement).DataContext as AccountRow;var cb=FlatRow;if(r!=null&&r.CanFlat&&cb!=null)cb(r);}));
-            var c=new DataGridTemplateColumn{Header=Lang.T("Flat"),Width=52,IsReadOnly=true,CellTemplate=new DataTemplate{VisualTree=button}};
-            Header(g,c,Lang.T("Flatten ONE account (confirmation names it). Not the same as OFF: OFF keeps the position, Flat closes it."));Key(c,"Flat");g.Columns.Add(c);
-        }
-        static void DriftColumn(DataGrid g)
-        {
-            var text=new FrameworkElementFactory(typeof(TextBlock));
-            text.SetValue(FrameworkElement.MarginProperty,new Thickness(9,0,9,0));text.SetValue(FrameworkElement.VerticalAlignmentProperty,VerticalAlignment.Center);
-            text.SetValue(TextBlock.FontFamilyProperty,new FontFamily("Consolas"));text.SetValue(TextBlock.FontSizeProperty,12.0);text.SetValue(TextBlock.TextTrimmingProperty,TextTrimming.CharacterEllipsis);
-            text.SetBinding(TextBlock.TextProperty,new Binding("ConsistencyBadgeShown"){Mode=BindingMode.OneWay});
-            text.SetBinding(TextBlock.ForegroundProperty,new Binding("ConsistencyInk"){Mode=BindingMode.OneWay});
-            text.SetBinding(FrameworkElement.ToolTipProperty,new Binding("ConsistencyTip"){Mode=BindingMode.OneWay});
-            text.SetBinding(System.Windows.Automation.AutomationProperties.NameProperty,new Binding("ConsistencyTip"){Mode=BindingMode.OneWay});
-            var c=new DataGridTemplateColumn{Header=Lang.T(PositionConsistency.ColumnHeader),Width=130,IsReadOnly=true,SortMemberPath="ConsistencyBadge",CellTemplate=new DataTemplate{VisualTree=text}};
-            Header(g,c,Lang.T(PositionConsistency.Disclaimer));Key(c,"Drift");g.Columns.Add(c);
-        }
-        StackPanel AvgWarnControl()
-        {
-            var panel=new StackPanel{Orientation=Orientation.Horizontal,Margin=new Thickness(8,0,8,6)};
-            panel.Children.Add(Text(Lang.T(PositionConsistency.WarnLabel)+"  ",11,Muted));
-            AvgWarnBox=Input(AvgWarnTicks.ToString(CultureInfo.InvariantCulture),46);
-            AvgWarnBox.ToolTip=Lang.T(PositionConsistency.WarnTip);AvgWarnBox.Tag="avgWarn";
-            System.Windows.Automation.AutomationProperties.SetName(AvgWarnBox,Lang.T(PositionConsistency.WarnTip));
-            AvgWarnBox.LostKeyboardFocus+=(s,e)=>CommitAvgWarn();
-            AvgWarnBox.KeyDown+=(s,e)=>{if(e.Key==System.Windows.Input.Key.Enter){CommitAvgWarn();e.Handled=true;}};
-            panel.Children.Add(AvgWarnBox);panel.Children.Add(Text("  "+Lang.T(PositionConsistency.WarnSuffix),11,Muted));return panel;
-        }
-        internal void CommitAvgWarn()
-        {
-            if(AvgWarnBox==null)return;
-            int n;
-            if(!DisplayPrefs.TryParseTicks(AvgWarnBox.Text,out n))
-            {
-                AvgWarnBox.Text=AvgWarnTicks.ToString(CultureInfo.InvariantCulture);
-                var note=BulkNotice;if(note!=null)note(PositionConsistency.WarnInvalid);return;
-            }
-            if(n==AvgWarnTicks)return;
-            AvgWarnTicks=n;var changed=AvgWarnChanged;if(changed!=null)changed(n);
-        }
-        static ControlTemplate FlatTemplate()
-        {
-            var t=new ControlTemplate(typeof(Button));var border=new FrameworkElementFactory(typeof(Border),"Box");border.SetValue(Border.CornerRadiusProperty,new CornerRadius(4));border.SetValue(Border.BackgroundProperty,Panel);border.SetValue(Border.BorderThicknessProperty,new Thickness(1));border.SetValue(Border.BorderBrushProperty,Line);border.SetValue(FrameworkElement.WidthProperty,42.0);border.SetValue(FrameworkElement.HeightProperty,22.0);
-            var p=new FrameworkElementFactory(typeof(ContentPresenter));p.SetValue(FrameworkElement.HorizontalAlignmentProperty,HorizontalAlignment.Center);p.SetValue(FrameworkElement.VerticalAlignmentProperty,VerticalAlignment.Center);border.AppendChild(p);t.VisualTree=border;
-            var disabled=new Trigger{Property=UIElement.IsEnabledProperty,Value=false};disabled.Setters.Add(new Setter(UIElement.OpacityProperty,0.35,"Box"));t.Triggers.Add(disabled);
-            var hover=new Trigger{Property=UIElement.IsMouseOverProperty,Value=true};hover.Setters.Add(new Setter(Border.BorderBrushProperty,Bad,"Box"));t.Triggers.Add(hover);
-            var focus=new Trigger{Property=UIElement.IsKeyboardFocusedProperty,Value=true};focus.Setters.Add(new Setter(Border.BorderBrushProperty,Accent,"Box"));t.Triggers.Add(focus);return t;
-        }
-        static void LightColumn(DataGrid g,string title,string path,string detail)
-        {
-            var light=new FrameworkElementFactory(typeof(System.Windows.Shapes.Ellipse));light.SetValue(FrameworkElement.WidthProperty,8.0);light.SetValue(FrameworkElement.HeightProperty,8.0);light.SetValue(FrameworkElement.HorizontalAlignmentProperty,HorizontalAlignment.Center);light.SetValue(FrameworkElement.VerticalAlignmentProperty,VerticalAlignment.Center);light.SetBinding(System.Windows.Shapes.Shape.FillProperty,new Binding(path));light.SetBinding(FrameworkElement.ToolTipProperty,new Binding(detail));var c=new DataGridTemplateColumn{Header=Lang.T(title),Width=54,IsReadOnly=true,SortMemberPath=detail,CellTemplate=new DataTemplate{VisualTree=light}};Key(c,title);Header(g,c,detail+Lang.T(" · green / amber / red / off"));g.Columns.Add(c);
-        }
-        // Narrow text column: long values end in "…" and the whole text is the cell tooltip, so nothing is lost.
-        static void FullTextTip(DataGrid g,string path)
-        {
-            var c=(DataGridTextColumn)g.Columns.Last();
-            c.ElementStyle.Setters.Add(new Setter(TextBlock.TextTrimmingProperty,TextTrimming.CharacterEllipsis));
-            c.ElementStyle.Setters.Add(new Setter(FrameworkElement.ToolTipProperty,new Binding(path){Mode=BindingMode.OneWay}));
-        }
-        static void ProportionalCopyColumns(DataGrid g)
-        {
-            // Star allocation across ALL data columns; fixed toggles/status lamps never stretch.
-            // Minimums are the worst-case content widths measured from the real window (Bal "-$1,250,000.00" ~103 px now that the currency is a symbol, State "Rechecking" ~87 px, P/L "-123,456.78" ~97 px).
-            // Extra width goes to the identity columns (Acct, Alias) that actually fill up, not evenly to short numeric columns. Weights are relative star sizes.
-            var minimums=new Dictionary<string,double>{{"Acct",150},{"Alias",95},{"Ratio",60},{"Tgt",75},{"DLL",75},{"Qty",50},{"P/L",100},{"Bal",105},{"State",90}};
-            var weights=new Dictionary<string,double>{{"Acct",5},{"Alias",3},{"Ratio",1},{"Tgt",1},{"DLL",1},{"Qty",1},{"P/L",1},{"Bal",1},{"State",1}};
-            foreach(var c in g.Columns)
-            {
-                double minimum;
-                if(minimums.TryGetValue(ColumnKey(c),out minimum)){c.MinWidth=minimum;c.Width=new DataGridLength(minimum);}
-                else {double width=c.Width.Value;c.MinWidth=width;c.MaxWidth=width;}
-            }
-            g.HorizontalScrollBarVisibility=ScrollBarVisibility.Auto;
-            // Widths are computed from the real viewport instead of WPF star sizing: with frozen columns the star pass overshot
-            // by ~10 px, so on real NT at 1160 px the Flat buttons were cut off and a horizontal scrollbar showed.
-            // Refit only when the viewport width or the visible column set changes (column menu hide/show).
-            // Column virtualization off for this table: it has 14 columns that always fit, and with it on a width refit left some cells unrealized.
-            g.EnableColumnVirtualization=false;
-            // Refit when the viewport width or the visible column set changes (ScrollChanged reports both), not on every layout pass.
-            double lastViewport=-1;string lastVisible="";
-            g.AddHandler(ScrollViewer.ScrollChangedEvent,new ScrollChangedEventHandler((s,e)=>
-            {
-                var sv=e.OriginalSource as ScrollViewer;if(sv==null||sv.TemplatedParent!=g)return;
-                double viewport=sv.ViewportWidth;if(viewport<=0)return;
-                var visible=g.Columns.Where(c=>c.Visibility==Visibility.Visible).ToArray();
-                string sig=string.Join("|",visible.Select(ColumnKey));
-                if(Math.Abs(viewport-lastViewport)<0.5&&sig==lastVisible)return;
-                lastViewport=viewport;lastVisible=sig;
-                var flex=visible.Where(c=>minimums.ContainsKey(ColumnKey(c))).ToArray();
-                double fixedWidth=visible.Where(c=>!minimums.ContainsKey(ColumnKey(c))).Sum(c=>c.Width.Value);
-                double extra=Math.Floor(viewport-1-fixedWidth-flex.Sum(c=>minimums[ColumnKey(c)]));
-                double weight=flex.Sum(c=>weights[ColumnKey(c)]);
-                foreach(var c in flex){string k=ColumnKey(c);double w=minimums[k]+(extra>0&&weight>0?Math.Floor(extra*weights[k]/weight):0);if(Math.Abs(c.Width.Value-w)>0.5)c.Width=new DataGridLength(w);}
-            }));
-        }
-        static void CompactCellButton(FrameworkElementFactory button,double width)
-        {
-            button.SetValue(FrameworkElement.StyleProperty,new Style(typeof(Button)));
-            button.SetValue(FrameworkElement.MinWidthProperty,0.0);button.SetValue(FrameworkElement.MinHeightProperty,0.0);
-            button.SetValue(FrameworkElement.WidthProperty,width);button.SetValue(FrameworkElement.HeightProperty,26.0);
-            button.SetValue(FrameworkElement.HorizontalAlignmentProperty,HorizontalAlignment.Center);
-            button.SetValue(FrameworkElement.VerticalAlignmentProperty,VerticalAlignment.Center);
-            button.SetValue(FrameworkElement.MarginProperty,new Thickness(0));button.SetValue(Control.FontSizeProperty,13.0);
-        }
-        static void AddRow(Grid g,UIElement e,int row){Grid.SetRow(e,row);g.Children.Add(e);}
-        static StackPanel Labeled(string label,Control control,double size=11)
-        {var group=new StackPanel{Orientation=Orientation.Horizontal,Margin=new Thickness(0,0,4,6)};group.Children.Add(Text(label+"  ",size,Muted));group.Children.Add(control);return group;}
-        // Summary card: a Panel box with a muted label over a bright value.
-        static Border CardBox(string tag,string label,TextBlock value)
-        {
-            var stack=new StackPanel();
-            stack.Children.Add(Text(label,11,Muted));
-            value.Margin=new Thickness(0,2,0,0);
-            stack.Children.Add(value);
-            return new Border{Background=Panel,BorderBrush=Line,BorderThickness=new Thickness(1),CornerRadius=new CornerRadius(7),Padding=new Thickness(14,8,14,8),Margin=new Thickness(0,0,10,0),Child=stack,Tag=tag};
-        }
-        // Group header "Firm (count) · P/L sum". Pure display: no collapse state (WPF's CollectionViewGroup has no IsExpanded; see report).
-        sealed class GroupHeaderConverter : System.Windows.Data.IValueConverter
-        {
-            public object Convert(object value,System.Type targetType,object parameter,System.Globalization.CultureInfo culture)
-            {
-                var g=value as System.Windows.Data.CollectionViewGroup;if(g==null)return "";
-                string name=(g.Name as string)??"";
-                double sum=0;string ccy=null;bool mixed=false;
-                foreach(var it in g.Items){var r=it as AccountRow;if(r==null)continue;if(!RiskPolicy.Finite(r.Pnl))continue;sum+=r.Pnl;if(ccy==null)ccy=r.Currency;else if(!string.Equals(ccy,r.Currency,StringComparison.Ordinal))mixed=true;}
-                string pnl=mixed?Lang.T("Mixed CCY"):MonitorSummary.Money(sum,ccy);
-                return name+" ("+g.ItemCount+")"+(pnl.Length>0?" · "+pnl:"");
-            }
-            public object ConvertBack(object value,System.Type targetType,object parameter,System.Globalization.CultureInfo culture){return System.Windows.Data.Binding.DoNothing;}
-        }
-        GroupStyle GroupHeaderStyle()
-        {
-            var gs=new GroupStyle();
-            var border=new FrameworkElementFactory(typeof(Border));
-            border.SetValue(Border.BackgroundProperty,Panel);
-            border.SetValue(Border.BorderBrushProperty,Line);
-            border.SetValue(Border.BorderThicknessProperty,new Thickness(0,0,0,1));
-            border.SetValue(Border.PaddingProperty,new Thickness(9,5,9,5));
-            var tb=new FrameworkElementFactory(typeof(TextBlock));
-            tb.SetBinding(TextBlock.TextProperty,new Binding(){Converter=new GroupHeaderConverter()});
-            tb.SetValue(TextBlock.ForegroundProperty,Accent);
-            tb.SetValue(TextBlock.FontSizeProperty,12.0);
-            border.AppendChild(tb);
-            gs.HeaderTemplate=new DataTemplate{VisualTree=border};
-            return gs;
-        }
-        // Small page-switch link (never an edit button: navigation stays available while attached).
-        Button NavTool(string label,string tag,int tabIndex)
-        {
-            var b=Button(label,()=>Sections.SelectedIndex=tabIndex);b.FontSize=11;b.Height=22;b.MinWidth=0;b.Padding=new Thickness(6,0,6,0);b.Margin=new Thickness(8,0,0,0);b.Foreground=Accent;b.Tag=tag;return b;
-        }
-        // Bulk edit fields, most consequential first (size, then limits, then exit options). Codes are what BulkApply takes.
-        internal static readonly string[] BulkFields={"Ratio","Max","Tgt","DLL","LimitFlat","ATM"};
-        internal static int BulkFieldIndex(string code){return Array.IndexOf(BulkFields,code);}
-        static string BulkFieldLabel(string code){return Lang.T(code=="Ratio"?"Ratio":code=="Max"?"Max contracts":code=="Tgt"?"Daily target":code=="DLL"?"Daily loss":code=="LimitFlat"?"Flat at limit":code=="ATM"?"ATM exit mirroring":"On divergence");}
-        static bool BulkIsAmount(string code){return code=="Ratio"||code=="Max"||code=="Tgt"||code=="DLL";}
-        string BulkFieldCode(){int i=bulkField==null?0:bulkField.SelectedIndex;return i>=0&&i<BulkFields.Length?BulkFields[i]:BulkFields[0];}
-        string BulkFieldValue(){string c=BulkFieldCode();if(BulkIsAmount(c))return bulkValue==null?"":bulkValue.Text;return bulkValueCombo==null?"on":(bulkValueCombo.SelectedIndex==0?"on":"off");}
-        void UpdateBulkValueControl()
-        {
-            if(bulkField==null||bulkValue==null||bulkValueCombo==null)return;
-            string code=BulkFieldCode();bool amount=BulkIsAmount(code);
-            bulkValue.Visibility=amount?Visibility.Visible:Visibility.Collapsed;
-            bulkValueCombo.Visibility=amount?Visibility.Collapsed:Visibility.Visible;
-            if(amount)bulkValue.ToolTip=Lang.T(code=="Ratio"?"Ratio for the highlighted accounts · plain positive number like 1 or 0.5":code=="Max"?"Max contracts for the highlighted accounts · whole number >= 1":"Amount for the highlighted accounts · account currency · 0 = off");
-            if(!amount){bulkValueCombo.ItemsSource=new[]{Lang.T("On"),Lang.T("Off")};bulkValueCombo.SelectedIndex=0;}
-        }
-        public DashboardView(bool demoMode=false)
-        {
-            demo=demoMode;Background=Canvas;Margin=new Thickness(16);TextElement.SetFontFamily(this,new FontFamily("Segoe UI Variable Text, Segoe UI"));
-            // Do not inherit NT8 application implicit dimensions/fonts for compact dashboard controls.
-            foreach(Type type in new[]{typeof(Button),typeof(ToggleButton),typeof(CheckBox),typeof(TextBox),typeof(ComboBox),typeof(TabControl),typeof(DataGrid)})
-            {var scope=new Style(type);scope.Setters.Add(new Setter(FrameworkElement.MinWidthProperty,0.0));scope.Setters.Add(new Setter(FrameworkElement.MinHeightProperty,0.0));scope.Setters.Add(new Setter(Control.FontSizeProperty,13.0));scope.Setters.Add(new Setter(Control.ForegroundProperty,Ink));Resources[type]=scope;}
-            RowDefinitions.Add(new RowDefinition{Height=GridLength.Auto});RowDefinitions.Add(new RowDefinition{Height=GridLength.Auto});RowDefinitions.Add(new RowDefinition{Height=new GridLength(1,GridUnitType.Star)});RowDefinitions.Add(new RowDefinition{Height=GridLength.Auto});
-            BuildHeader();
-            BuildSections();
-            BuildMonitorPage();
-            BuildSettingsPage();
-            BuildLogPage();
-            BuildIssuesPage();
-            BuildFooter();
-            Rows.CollectionChanged+=(s,e)=>{if(e.OldItems!=null)foreach(AccountRow r in e.OldItems)r.FollowRequested-=OnFollowRequested;if(e.NewItems!=null)foreach(AccountRow r in e.NewItems)r.FollowRequested+=OnFollowRequested;};view=CollectionViewSource.GetDefaultView(Rows);view.Filter=Matches;((ListCollectionView)view).CustomSort=new LeaderFirstOrder(Rows,null,ListSortDirection.Ascending);AccountGrid.Sorting+=SortKeepingLeaderFirst;RiskGrid.Sorting+=SortKeepingLeaderFirst;AccountGrid.ItemsSource=view;RiskGrid.ItemsSource=view;AttachColumnMenu(ColumnPrefs.Copy,AccountGrid,columnsBarCopy);AttachColumnMenu(ColumnPrefs.Risk,RiskGrid,columnsBarRisk);
-            PreviewKeyDown+=(s,e)=>{if(e.Key==System.Windows.Input.Key.F&&System.Windows.Input.Keyboard.Modifiers==System.Windows.Input.ModifierKeys.Control){FocusSearch();e.Handled=true;}else if(e.Key==System.Windows.Input.Key.Escape&&search.IsKeyboardFocusWithin){SearchText="";e.Handled=true;}};search.TextChanged+=(s,e)=>{view.Refresh();UpdateCards();};filter.SelectionChanged+=(s,e)=>{view.Refresh();UpdateCards();};groupBox.Checked+=(s,e)=>GroupByAccount=true;groupBox.Unchecked+=(s,e)=>GroupByAccount=false;AccountGrid.SelectionChanged+=(s,e)=>UpdateCards();RiskGrid.SelectionChanged+=(s,e)=>UpdateCards();Sections.SelectionChanged+=(s,e)=>{if(summary!=null)UpdateCards();};
-            if(demo){for(int i=1;i<=30;i++)Rows.Add(new AccountRow{Name="Demo "+i.ToString("00"),Alias="Eval "+i,Group=i<=10?"Tradeify":i<=20?"Lucid":"Topstep",Role=i==1?"Leader":"Follower",Connection="Synthetic",Enabled=i>1,Currency="USD",Status=i%7==0?"Target hit":i%4==0?"Paused":"Demo only",Paused=i%4==0,Pnl=i%4==0?-120:i*24.5,Settings=new RiskSettings{Alias="Eval "+i,Group=i<=10?"Tradeify":i<=20?"Lucid":"Topstep",Target=1000,Loss=500,Ratio=1,MaxContracts=4,Preset=Lang.T("Demo / not broker data")}});LeaderBox.ItemsSource=new[]{"Demo 01"};LeaderBox.SelectedIndex=0;}UpdateCards();
-        }
-        // Row 0 brand / language / build badge, row 1 session bar (leader, instrument, Start / pause / stop / refresh). Owner: UI v3 header work.
-        // Extension hooks (one per work package, so parallel edits never touch the same lines). Keep each body inside its own package.
-        // ==== WP1 hooks ====
-        void EditableHeader(bool canEdit){if(InstPickButton!=null)InstPickButton.IsEnabled=canEdit;if(InstrumentPopup!=null&&!canEdit)InstrumentPopup.IsOpen=false;}
-        void UpdateHeaderState()   // called from UpdateCards
-        {
-            if(StateBadge!=null)
-            {
-                var state=Session==null?(SessionAttached?SessionState.Copying:SessionState.Stopped):Session.State;
-                if(Session!=null)
-                {
-                    pauseButton.IsEnabled=!demo&&SessionAttached&&state==SessionState.Copying;
-                    StartButton.IsEnabled=!demo&&editable&&!SessionAttached&&Session.Reconciliation.Length==0;
-                }
-                StateBadge.Text=Lang.T(state.ToString());
-                StateBadge.Foreground=state==SessionState.Copying?Good:state==SessionState.Stopped?Muted:Warn;
-            }
-            if(DryBadge!=null)DryBadge.Text=(DryRunBox!=null&&DryRunBox.IsChecked==true)?Lang.T("Dry run: on"):Lang.T("Dry run: off");
-            string front=FrontForBox();
-            if(FrontNotice!=null){bool stale=front!=null;FrontNotice.Visibility=stale?Visibility.Visible:Visibility.Collapsed;if(stale)FrontNotice.Text=Lang.F("Front contract is now {0}",front);}
-            if(UseFrontTool!=null){bool stale=front!=null;UseFrontTool.Visibility=stale?Visibility.Visible:Visibility.Collapsed;if(stale)UseFrontTool.Content=Lang.F("Use {0}",front);}
-        }
-        // The current front contract for a stale quarterly box, or null when the box already holds the front (or is not quarterly).
-        string FrontForBox()
-        {
-            var text=(InstrumentBox==null?"":InstrumentBox.Text??"").Trim();
-            if(text.Length==0)return null;
-            var now=InstrumentCatalog.Now();
-            var normalized=ContractRoll.Normalize(text,now);
-            if(normalized==null)return null;
-            string root=normalized.Split(' ')[0];
-            string front=ContractRoll.Front(root,now);
-            if(front==null||string.Equals(normalized,front,StringComparison.Ordinal))return null;
-            return front;
-        }
-        // Opens/closes the instrument picker; the list is rebuilt each time it opens so the injected clock / recent roots are respected.
-        void TogglePicker()
-        {
-            if(InstrumentPopup==null)
-            {
-                InstrumentPopup=new Popup{PlacementTarget=InstPickButton,Placement=PlacementMode.Bottom,StaysOpen=false,AllowsTransparency=true};
-                InstrumentList=new Border{Background=Panel,BorderBrush=Line,BorderThickness=new Thickness(1),CornerRadius=new CornerRadius(5),MinWidth=320,MaxHeight=420};
-                // A Popup inherits fonts from its PlacementTarget: the icon button uses Segoe Fluent Icons, which turned every row into boxes on real NT.
-                TextElement.SetFontFamily(InstrumentList,new FontFamily("Segoe UI Variable Text, Segoe UI"));TextElement.SetForeground(InstrumentList,Ink);
-                var items=new StackPanel{Background=Panel};
-                InstrumentList.Child=new ScrollViewer{VerticalScrollBarVisibility=ScrollBarVisibility.Hidden,Background=Panel,Content=items};
-                InstrumentPopup.Child=InstrumentList;
-            }
-            if(InstrumentPopup.IsOpen){InstrumentPopup.IsOpen=false;return;}
-            BuildPickerItems();
-            InstrumentPopup.IsOpen=true;
-        }
-        // Set on every picker TextBlock: on real NT the popup text still drew as boxes with only an inherited font on the list border.
-        static readonly FontFamily PickerFont=new FontFamily("Segoe UI Variable Text, Segoe UI");
-        void BuildPickerItems()
-        {
-            var panel=(StackPanel)((ScrollViewer)InstrumentList.Child).Content;
-            panel.Children.Clear();
-            var recent=RecentRoots!=null?RecentRoots():null;
-            foreach(var entry in InstrumentCatalog.Build(recent??new string[0]))
-            {
-                if(entry.Header){panel.Children.Add(new TextBlock{Text=Lang.T(entry.Description),FontFamily=PickerFont,FontSize=11,Foreground=Muted,Margin=new Thickness(12,7,12,2)});continue;}
-                panel.Children.Add(PickerRow(entry));
-            }
-        }
-        FrameworkElement PickerRow(InstrumentCatalog.Entry entry)
-        {
-            var stack=new StackPanel{Orientation=Orientation.Horizontal};
-            stack.Children.Add(new TextBlock{Text=entry.Root,FontFamily=PickerFont,FontSize=13,Foreground=Ink,FontWeight=FontWeights.SemiBold,VerticalAlignment=VerticalAlignment.Center});
-            stack.Children.Add(new TextBlock{Text="  "+entry.Front+"  ",FontFamily=PickerFont,FontSize=13,Foreground=Accent,VerticalAlignment=VerticalAlignment.Center});
-            stack.Children.Add(new TextBlock{Text=entry.ChooseMonth?Lang.T(entry.Description)+" · "+Lang.T("choose month"):Lang.T(entry.Description),FontFamily=PickerFont,FontSize=12,Foreground=Muted,VerticalAlignment=VerticalAlignment.Center});
-            var b=new Button{Content=stack,Tag=entry.Root,HorizontalContentAlignment=HorizontalAlignment.Left,Background=Panel,BorderBrush=Line,Margin=new Thickness(6,1,6,1),Padding=new Thickness(9,5,9,5),Cursor=System.Windows.Input.Cursors.Hand,MinWidth=0,MinHeight=0};
-            var t=new ControlTemplate(typeof(Button));var border=new FrameworkElementFactory(typeof(Border));border.SetValue(Border.CornerRadiusProperty,new CornerRadius(4));border.SetValue(Border.BackgroundProperty,new TemplateBindingExtension(Control.BackgroundProperty));border.SetValue(Border.BorderBrushProperty,new TemplateBindingExtension(Control.BorderBrushProperty));border.SetValue(Border.BorderThicknessProperty,new Thickness(1));
-            var cp=new FrameworkElementFactory(typeof(ContentPresenter));cp.SetValue(FrameworkElement.HorizontalAlignmentProperty,HorizontalAlignment.Left);cp.SetValue(FrameworkElement.VerticalAlignmentProperty,VerticalAlignment.Center);cp.SetValue(FrameworkElement.MarginProperty,new TemplateBindingExtension(Control.PaddingProperty));border.AppendChild(cp);t.VisualTree=border;b.Template=t;
-            b.MouseEnter+=(s,e)=>b.BorderBrush=Accent;b.MouseLeave+=(s,e)=>b.BorderBrush=Line;
-            b.Click+=(s,e)=>PickInstrument(entry);
+            var b=Node<Border>(null,"Frame");
+            b.SetValue(System.Windows.Controls.Border.CornerRadiusProperty,new CornerRadius(4));
+            b.SetBinding(System.Windows.Controls.Border.BackgroundProperty,Parent("Background"));
+            b.SetBinding(System.Windows.Controls.Border.BorderBrushProperty,Parent("BorderBrush"));
+            b.SetBinding(System.Windows.Controls.Border.BorderThicknessProperty,Parent("BorderThickness"));
+            b.SetBinding(System.Windows.Controls.Border.PaddingProperty,Parent("Padding"));
             return b;
         }
-        void PickInstrument(InstrumentCatalog.Entry entry){InstrumentBox.Text=entry.Front;if(InstrumentPopup!=null)InstrumentPopup.IsOpen=false;UpdateHeaderState();var ev=InstrumentPicked;if(ev!=null)ev();}
-        // "Use {front}" only rewrites the text box (never a command); normalization happens through InstrumentPicked like a pick.
-        void UseFront(){var f=FrontForBox();if(f==null)return;InstrumentBox.Text=f;UpdateHeaderState();var ev=InstrumentPicked;if(ev!=null)ev();}
-        //
-        //
-        //
-        // ==== WP2 hooks ====
-        void EditableMonitor(bool canEdit){}
-        void EditableSettings(bool canEdit){if(bulkField!=null)bulkField.IsEnabled=canEdit;if(bulkValue!=null)bulkValue.IsEnabled=canEdit;if(bulkValueCombo!=null)bulkValueCombo.IsEnabled=canEdit;}
-        void UpdateMonitor()
+        static FrameworkElementFactory Presenter(FrameworkElementFactory parent,string source="Content")
         {
-            if(cardCopying==null)return;
-            var followers=Rows.Where(r=>r.Role!="Leader"&&(Session==null||!Session.Attached||Session.Followers.Any(t=>t.Name==r.Name))).ToArray();
-            int ticked=followers.Count(r=>r.Enabled);
-            cardCopying.Text=ticked+" / "+followers.Length;
-            cardLocked.Text=LockedCount.ToString(CultureInfo.InvariantCulture);
-            int unprotected=0;foreach(var r in followers)unprotected+=MonitorSummary.UnprotectedLots(r.Latch.Reason);
-            cardUnprotected.Text=unprotected.ToString(CultureInfo.InvariantCulture);
-            string ccy=MonitorSummary.SingleCurrency(followers.Select(r=>r.Currency));
-            double pnl=MonitorSummary.SumFinite(followers.Select(r=>r.Pnl));
-            cardPnl.Text=ccy==null?Lang.T("Mixed CCY"):MonitorSummary.Money(pnl,ccy);
-            if(Session!=null&&Session.Attached)
+            var c=Node<ContentPresenter>(parent);
+            c.SetValue(ContentPresenter.ContentSourceProperty,source);
+            c.SetValue(FrameworkElement.VerticalAlignmentProperty,VerticalAlignment.Center);
+            return c;
+        }
+        static void When(ControlTemplate t,DependencyProperty p,object v,string name,DependencyProperty property,object value)
+        {
+            var trigger=new Trigger{Property=p,Value=v};
+            trigger.Setters.Add(new Setter(property,value,name));t.Triggers.Add(trigger);
+        }
+        static Style Skin<T>(ResourceDictionary r,Brush bg,Thickness padding,FrameworkElementFactory root=null,bool stroke=false) where T:Control
+        {
+            var style=new Style(typeof(T));
+            style.Setters.Add(new Setter(Control.BackgroundProperty,bg));
+            style.Setters.Add(new Setter(Control.ForegroundProperty,TextPrimary));
+            style.Setters.Add(new Setter(Control.BorderBrushProperty,Border));
+            style.Setters.Add(new Setter(Control.BorderThicknessProperty,new Thickness(stroke?1:0)));
+            style.Setters.Add(new Setter(Control.PaddingProperty,padding));
+            style.Setters.Add(new Setter(Control.FontFamilyProperty,Font));
+            style.Setters.Add(new Setter(Control.FontSizeProperty,13d));
+            var disabled=new Trigger{Property=UIElement.IsEnabledProperty,Value=false};
+            disabled.Setters.Add(new Setter(UIElement.OpacityProperty,0.52));style.Triggers.Add(disabled);
+            if(root!=null)
             {
-                cardCopying.Text=Session.Active+" / "+Session.Followers.Length;
-                cardLocked.Text=Session.Locked.ToString(CultureInfo.InvariantCulture);
-                cardUnprotected.Text=Session.Unprotected.ToString(CultureInfo.InvariantCulture);
-                cardPnl.Text=ccy==null?Lang.T("Mixed CCY"):MonitorSummary.Money(Session.FollowerPnl,ccy);
-                summary.Text=cardCopying.Text+"  ·  P/L "+cardPnl.Text;
+                var t=new ControlTemplate(typeof(T)){VisualTree=root};
+                style.Setters.Add(new Setter(Control.TemplateProperty,t));
+                if(root.Name=="Frame")
+                {
+                    When(t,UIElement.IsMouseOverProperty,true,"Frame",System.Windows.Controls.Border.BorderBrushProperty,TextMuted);
+                    When(t,UIElement.IsKeyboardFocusWithinProperty,true,"Frame",System.Windows.Controls.Border.BorderBrushProperty,Gold);
+                    When(t,Validation.HasErrorProperty,true,"Frame",System.Windows.Controls.Border.BorderBrushProperty,Crimson);
+                }
             }
-            if(issuesLines==null)return;
-            // Rebuilt only when the issue set changes (UpdateCards runs every second and on every telemetry message).
-            var sigB=new System.Text.StringBuilder(Lang.Current).Append('|').Append(HeaderNotice);
-            foreach(var r in Rows.Where(x=>x.Role!="Leader").OrderBy(x=>x.Name,StringComparer.Ordinal)){if(r.Latch.Locked)sigB.Append("\nL").Append(r.Name).Append('\t').Append(r.Alias).Append('\t').Append(r.Latch.Reason);if(r.Advice.Length>0)sigB.Append("\nA").Append(r.Name).Append('\t').Append(r.Alias).Append('\t').Append(r.Advice);}
-            string sig=sigB.ToString();if(sig==issuesSignature)return;issuesSignature=sig;
-            issuesLines.Children.Clear();
-            var lines=new List<UIElement>();
-            foreach(var r in Rows.Where(x=>x.Role!="Leader"&&x.Latch.Locked))
+            r[typeof(T)]=style;return style;
+        }
+        static ControlTemplate Template(Style s)
+        {return (ControlTemplate)((Setter)s.Setters[s.Setters.Count-1]).Value;}
+        static void Item<T>(ResourceDictionary r,string source,DependencyProperty selected,Brush bg,Thickness pad) where T:Control
+        {
+            var b=Frame();Presenter(b,source);
+            var t=Template(Skin<T>(r,bg,pad,b));
+            When(t,UIElement.IsMouseOverProperty,true,"Frame",System.Windows.Controls.Border.BackgroundProperty,Hover);
+            if(selected!=null)When(t,selected,true,"Frame",System.Windows.Controls.Border.BackgroundProperty,Selected);
+        }
+        static void Choice<T>(ResourceDictionary r,bool round) where T:ToggleButton
+        {
+            var panel=Node<StackPanel>();panel.SetValue(StackPanel.OrientationProperty,Orientation.Horizontal);
+            var box=Node<Border>(panel,"Box");
+            box.SetValue(FrameworkElement.WidthProperty,17d);box.SetValue(FrameworkElement.HeightProperty,17d);
+            box.SetValue(FrameworkElement.VerticalAlignmentProperty,VerticalAlignment.Center);
+            box.SetValue(System.Windows.Controls.Border.BackgroundProperty,Input);
+            box.SetValue(System.Windows.Controls.Border.BorderBrushProperty,Neutral);
+            box.SetValue(System.Windows.Controls.Border.BorderThicknessProperty,new Thickness(1));
+            box.SetValue(System.Windows.Controls.Border.CornerRadiusProperty,new CornerRadius(round?9:3));
+            var mark=Node<TextBlock>(box,"Mark");
+            mark.SetValue(TextBlock.TextProperty,round?"●":"✓");
+            mark.SetValue(TextBlock.FontFamilyProperty,new FontFamily("Segoe UI Symbol"));
+            mark.SetValue(TextBlock.FontSizeProperty,12d);mark.SetValue(TextBlock.ForegroundProperty,DarkInk);
+            mark.SetValue(FrameworkElement.HorizontalAlignmentProperty,HorizontalAlignment.Center);
+            mark.SetValue(FrameworkElement.VerticalAlignmentProperty,VerticalAlignment.Center);
+            mark.SetValue(UIElement.VisibilityProperty,Visibility.Hidden);
+            Presenter(panel).SetBinding(FrameworkElement.MarginProperty,Parent("Padding"));
+            var t=Template(Skin<T>(r,Brushes.Transparent,new Thickness(6,0,0,0),panel));
+            When(t,ToggleButton.IsCheckedProperty,true,"Box",System.Windows.Controls.Border.BackgroundProperty,Gold);
+            When(t,ToggleButton.IsCheckedProperty,true,"Mark",UIElement.VisibilityProperty,Visibility.Visible);
+            When(t,UIElement.IsMouseOverProperty,true,"Box",System.Windows.Controls.Border.BorderBrushProperty,Gold);
+            When(t,UIElement.IsKeyboardFocusedProperty,true,"Box",System.Windows.Controls.Border.BorderBrushProperty,Gold);
+        }
+        static void Combo(ResourceDictionary r)
+        {
+            var grid=Node<Grid>();
+            var toggle=Node<ToggleButton>(grid);
+            toggle.SetValue(UIElement.FocusableProperty,false);
+            toggle.SetValue(ButtonBase.ClickModeProperty,ClickMode.Press);
+            toggle.SetBinding(ToggleButton.IsCheckedProperty,new Binding("IsDropDownOpen"){RelativeSource=RelativeSource.TemplatedParent,Mode=BindingMode.TwoWay});
+            var face=Frame();var arrow=Node<TextBlock>(face);
+            arrow.SetValue(TextBlock.TextProperty,"▾");arrow.SetValue(TextBlock.ForegroundProperty,Gold);
+            arrow.SetValue(FrameworkElement.HorizontalAlignmentProperty,HorizontalAlignment.Right);
+            arrow.SetValue(FrameworkElement.VerticalAlignmentProperty,VerticalAlignment.Center);
+            var t=new ControlTemplate(typeof(ToggleButton)){VisualTree=face};
+            When(t,UIElement.IsMouseOverProperty,true,"Frame",System.Windows.Controls.Border.BorderBrushProperty,Gold);
+            When(t,ToggleButton.IsCheckedProperty,true,"Frame",System.Windows.Controls.Border.BorderBrushProperty,Gold);
+            toggle.SetValue(Control.TemplateProperty,t);
+            toggle.SetValue(Control.BackgroundProperty,Input);toggle.SetValue(Control.BorderBrushProperty,Border);
+            toggle.SetValue(Control.BorderThicknessProperty,new Thickness(1));toggle.SetValue(Control.PaddingProperty,new Thickness(8,0,8,0));
+            var selection=Node<ContentPresenter>(grid);
+            selection.SetBinding(ContentPresenter.ContentProperty,Parent("SelectionBoxItem"));
+            selection.SetValue(FrameworkElement.VerticalAlignmentProperty,VerticalAlignment.Center);
+            selection.SetValue(UIElement.IsHitTestVisibleProperty,false);
+            selection.SetValue(FrameworkElement.MarginProperty,new Thickness(8,0,24,0));
+            var popup=Node<Popup>(grid,"PART_Popup");
+            popup.SetBinding(Popup.IsOpenProperty,Parent("IsDropDownOpen"));
+            popup.SetValue(Popup.PlacementProperty,PlacementMode.Bottom);
+            popup.SetBinding(Popup.PlacementTargetProperty,Parent("."));
+            var body=Node<Border>(popup);
+            body.SetBinding(FrameworkElement.MinWidthProperty,Parent("ActualWidth"));
+            body.SetBinding(FrameworkElement.MaxHeightProperty,Parent("MaxDropDownHeight"));
+            body.SetValue(System.Windows.Controls.Border.BackgroundProperty,SurfaceRaised);
+            body.SetValue(System.Windows.Controls.Border.BorderBrushProperty,Border);
+            body.SetValue(System.Windows.Controls.Border.BorderThicknessProperty,new Thickness(1));
+            var scroll=Node<ScrollViewer>(body);scroll.SetValue(ScrollViewer.VerticalScrollBarVisibilityProperty,ScrollBarVisibility.Auto);
+            Node<ItemsPresenter>(scroll);
+            Skin<ComboBox>(r,Input,new Thickness(),grid);
+            Item<ComboBoxItem>(r,"Content",ComboBoxItem.IsSelectedProperty,SurfaceRaised,new Thickness(9,7,9,7));
+        }
+        public sealed class ScrollTrack : Track
+        {
+            public ScrollTrack()
             {
-                var row=new DockPanel();
-                var nb=NavTool(Lang.T("Logs"),"issue:logs",2);DockPanel.SetDock(nb,Dock.Right);row.Children.Add(nb);
-                string shown=r.Latch.Reason??"";string reason=Lang.Show(shown);if(string.IsNullOrEmpty(reason))reason=shown;if(reason.Length>90)reason=reason.Substring(0,90)+"…";
-                var t=Text(((r.Alias??"").Length>0?r.Alias:r.Name)+": "+reason,12,Bad);t.TextWrapping=TextWrapping.Wrap;row.Children.Add(t);
-                lines.Add(row);
-            }
-            foreach(var r in Rows.Where(x=>x.Role!="Leader"&&x.Advice.Length>0))
-            {
-                var row=new DockPanel();
-                var sb=NavTool(Lang.T("Settings"),"issue:settings",1);DockPanel.SetDock(sb,Dock.Right);row.Children.Add(sb);
-                var t=Text(((r.Alias??"").Length>0?r.Alias:r.Name)+": "+Lang.Show(r.Advice),12,Warn);t.TextWrapping=TextWrapping.Wrap;row.Children.Add(t);
-                lines.Add(row);
-            }
-            if(HeaderNotice.Length>0){var t=Text(Lang.Show(HeaderNotice),12,Warn);t.TextWrapping=TextWrapping.Wrap;lines.Add(t);}
-            foreach(var l in lines){var fe=l as FrameworkElement;if(fe!=null)fe.Margin=new Thickness(0,0,0,6);issuesLines.Children.Add(l);}
-            issuesLines.Visibility=lines.Count==0?Visibility.Collapsed:Visibility.Visible;
-            if(issuesEmpty!=null)issuesEmpty.Visibility=lines.Count==0?Visibility.Visible:Visibility.Collapsed;
-            IssueCount=lines.Count;UpdateIssuesTabHeader();
-        }
-        //
-        //
-        //
-        // ==== WP3 hooks ====
-        void EditableLogs(bool canEdit){/* Log filters, export and clear stay usable while attached. Export is not an edit button; Clear log is an edit button and disables with the rest. */}
-        //
-        //
-        //
-        // Free-text notice another package can raise (WP1 sets it for an untested NinjaTrader version); WP2 shows it on the Monitor page.
-        internal string HeaderNotice="";
-        // ==== WP1 header / instrument picker fields ====
-        internal Button InstPickButton, UseFrontTool;
-        internal TextBlock StateBadge, FrontNotice;
-        internal Popup InstrumentPopup;
-        internal Border InstrumentList;
-        internal Func<string[]> RecentRoots;
-        internal event Action InstrumentPicked;
-        internal TextBlock DryBadge;
-        void BuildHeader()
-        {
-            var header=new DockPanel{Margin=new Thickness(0,0,0,14)};StatusText=Text(demo?Lang.T("DEMO · NO TRADES"):Lang.T("Stopped"),11,Warn);DockPanel.SetDock(StatusText,Dock.Right);header.Children.Add(StatusText);LanguageBox=Combo(118);LanguageBox.ToolTip=Lang.T("Interface language");System.Windows.Automation.AutomationProperties.SetName(LanguageBox,Lang.T("Language"));LanguageBox.ItemsSource=Lang.Names;LanguageBox.SelectedIndex=Math.Max(0,Array.IndexOf(Lang.Codes,Lang.Current));LanguageBox.Margin=new Thickness(0,0,14,0);DockPanel.SetDock(LanguageBox,Dock.Right);header.Children.Add(LanguageBox);bool languageGuard=false;LanguageBox.SelectionChanged+=(s,e)=>{if(languageGuard||LanguageBox.SelectedIndex<0)return;string code=Lang.Codes[LanguageBox.SelectedIndex];if(code==Lang.Current)return;var ask=LanguageChanging;if(ask!=null&&!ask(code)){languageGuard=true;LanguageBox.SelectedIndex=Array.IndexOf(Lang.Codes,Lang.Current);languageGuard=false;}};var brand=new StackPanel{Orientation=Orientation.Horizontal};brand.Children.Add(Text("KINFX",20,Accent));brand.Children.Add(new TextBlock{Text=Lang.T("  /  Trade Copier"),FontSize=17,Foreground=Ink,VerticalAlignment=VerticalAlignment.Center});header.Children.Add(brand);AddRow(this,header,0);
-            var session=new Grid{Margin=new Thickness(0,0,0,6)};session.ColumnDefinitions.Add(new ColumnDefinition{Width=GridLength.Auto});session.ColumnDefinitions.Add(new ColumnDefinition{Width=new GridLength(1,GridUnitType.Star)});
-            var left=new WrapPanel{VerticalAlignment=VerticalAlignment.Center};LeaderBox=Combo(232);LeaderBox.ToolTip=Lang.T("Leader account");left.Children.Add(Labeled(Lang.T("Lead"),LeaderBox));InstrumentBox=Input("MES 12-26",126);InstrumentBox.ToolTip=Lang.T("Exact instrument");var instGroup=new StackPanel{Orientation=Orientation.Horizontal,Margin=new Thickness(0,0,4,6)};instGroup.Children.Add(Text(Lang.T("Inst")+"  ",11,Muted));instGroup.Children.Add(InstrumentBox);InstPickButton=Icon("\uE70D",Lang.T("Instrument picker"),"instPick",TogglePicker);instGroup.Children.Add(InstPickButton);left.Children.Add(instGroup);FollowCountText=Text(Lang.T("→  0 followers  "),12,Muted);left.Children.Add(FollowCountText);FrontNotice=Text("",11,Warn);FrontNotice.Visibility=Visibility.Collapsed;FrontNotice.Margin=new Thickness(0,0,8,6);left.Children.Add(FrontNotice);UseFrontTool=TextTool("",Lang.T("Switch the instrument to the current front contract"),"useFront",UseFront);UseFrontTool.Visibility=Visibility.Collapsed;UseFrontTool.Margin=new Thickness(0,0,8,6);left.Children.Add(UseFrontTool);Grid.SetColumn(left,0);session.Children.Add(left);
-            var right=new WrapPanel{HorizontalAlignment=HorizontalAlignment.Right,VerticalAlignment=VerticalAlignment.Center};right.Children.Add(Text(Lang.T("State")+"  ",11,Muted));StateBadge=Text(Lang.T("Stopped"),11,Muted);StateBadge.Tag="stateBadge";StateBadge.FontWeight=FontWeights.SemiBold;StateBadge.Margin=new Thickness(0,0,14,6);right.Children.Add(StateBadge);
-            DryBadge=Text(Lang.T("Dry run: off"),11,Warn);DryBadge.Tag="dryBadge";DryBadge.Margin=new Thickness(0,0,14,6);right.Children.Add(DryBadge);
-            StartButton=Button(Lang.T("▶  Start"),()=>Send("start"),true);StartButton.ToolTip=Lang.T("Start copying to the selected followers");ToolTipService.SetShowOnDisabled(StartButton,true);StartButton.IsEnabled=!demo;right.Children.Add(StartButton);var pause=pauseButton=Button(Lang.T("Pause new entries"),()=>Send("pause"));pause.IsEnabled=false;pause.Tag="pause";pause.ToolTip=Lang.T("Guarded pause · new entries only");ToolTipService.SetShowOnDisabled(pause,true);right.Children.Add(pause);ResumeButton=Button(Lang.T("Resume new entries"),()=>Send("resume"));ResumeButton.Tag="resume";ResumeButton.ToolTip=Lang.T("Resume new entries after a pause · entries the leader opened while paused are NOT copied");ToolTipService.SetShowOnDisabled(ResumeButton,true);ResumeButton.Visibility=Visibility.Collapsed;right.Children.Add(ResumeButton);stopButton=Icon("\uE71A",Lang.T("Stop when flat"),"stop",()=>Send("stop"));stopButton.IsEnabled=false;right.Children.Add(stopButton);right.Children.Add(Icon("\uE72C",Lang.T("Refresh accounts"),"refresh",()=>Send("refresh")));Grid.SetColumn(right,1);session.Children.Add(right);AddRow(this,new Border{Background=Panel,BorderBrush=Line,BorderThickness=new Thickness(1),CornerRadius=new CornerRadius(7),Padding=new Thickness(12,8,12,0),Margin=new Thickness(0,0,0,10),Child=session},1);
-        }
-        // Row 2: the page container. Pages are added in order: Monitor (0), Settings (1), Logs (2).
-        void BuildSections()
-        {
-            Sections=new TabControl{Background=Canvas,Foreground=Ink,BorderBrush=Line,Padding=new Thickness(0,10,0,0),ItemContainerStyle=TabStyle()};AddRow(this,Sections,2);
-        }
-        // Page 0 (was "Copy"). Owner: UI v3 page 1 work.
-        // Page 0 (Monitor). Owner: UI v3 page 1 work.
-        void BuildMonitorPage()
-        {
-            var copy=new Grid();copy.RowDefinitions.Add(new RowDefinition{Height=GridLength.Auto});copy.RowDefinitions.Add(new RowDefinition{Height=GridLength.Auto});copy.RowDefinitions.Add(new RowDefinition{Height=new GridLength(1,GridUnitType.Star)});copy.RowDefinitions.Add(new RowDefinition{Height=GridLength.Auto});
-            var cards=new WrapPanel{Margin=new Thickness(0,0,0,10)};cardCopying=Text("0",18,Ink);cardLocked=Text("0",18,Ink);cardUnprotected=Text("0",18,Ink);cardPnl=Text("0",18,Ink);cards.Children.Add(CardBox("card:copying",Lang.T("Copying"),cardCopying));var lockedCard=CardBox("card:locked",Lang.T("Locked accounts"),cardLocked);lockedCard.Cursor=System.Windows.Input.Cursors.Hand;lockedCard.ToolTip=Lang.T("Open the Issues tab");lockedCard.MouseLeftButtonUp+=(s,e)=>{if(issuesTab!=null)Sections.SelectedItem=issuesTab;};cards.Children.Add(lockedCard);cards.Children.Add(CardBox("card:unprotected",Lang.T("Unprotected lots"),cardUnprotected));cards.Children.Add(CardBox("card:pnl",Lang.T("Today P/L"),cardPnl));AddRow(copy,cards,0);
-            var toolbar=new WrapPanel{Margin=new Thickness(0,0,0,9)};
-            search=Input("",185);search.ToolTip=Lang.T("Search account / alias / group / preset · Ctrl+F · Escape clears");toolbar.Children.Add(Labeled("⌕",search,17));filter=Combo(120);filter.ToolTip=Lang.T("Filter displayed account states");filter.ItemsSource=new[]{Lang.T("All"),Lang.T("On"),Lang.T("Paused"),Lang.T("Target")};filter.SelectedIndex=0;toolbar.Children.Add(filter);var ticks=new StackPanel{Orientation=Orientation.Horizontal,Margin=new Thickness(0,0,0,6)};ticks.Children.Add(Icon("\uE73A",Lang.T("Tick all visible followers"),"tickAll",()=>TickVisible(true),true));ticks.Children.Add(Icon("\uE711",Lang.T("Untick all visible followers"),"tickNone",()=>TickVisible(false),true));toolbar.Children.Add(ticks);groupBox=new CheckBox{Template=PlainCheckTemplate(),Content=Lang.T("Group by firm"),Foreground=Muted,Margin=new Thickness(8,6,0,0),ToolTip=Lang.T("Group account rows")};System.Windows.Automation.AutomationProperties.SetName(groupBox,Lang.T("Group by firm"));toolbar.Children.Add(groupBox);AddRow(copy,toolbar,1);columnsBarCopy=toolbar;
-            AccountGrid=GridTable();TickColumn(AccountGrid);AccountColumn(AccountGrid);Column(AccountGrid,"Alias","Alias",100,false,Lang.T("Optional display alias"));RatioColumn(AccountGrid);Column(AccountGrid,"Tgt","TargetText",78,false,Lang.T("Independent daily local profit target · account CCY / 0 = off"),null,true);Column(AccountGrid,"DLL","LossText",78,false,Lang.T("Independent daily loss limit · positive amount / 0 = off"),null,true);AtmColumn(AccountGrid);Column(AccountGrid,"Qty","Position",55,true,Lang.T("Signed position · + long / − short"),null,true);DriftColumn(AccountGrid);Column(AccountGrid,"P/L","Pnl",95,true,Lang.T("Observed session P/L in account currency · baseline is not historical daily accounting"),"N2",true);Column(AccountGrid,"Bal","BalanceText",130,true,Lang.T("CashValue in account currency; not NetLiquidation / net equity"),null,true);AccountGrid.Columns.Last().SortMemberPath="CashBalance";((DataGridTextColumn)AccountGrid.Columns.Last()).ElementStyle.Setters.Add(new Setter(FrameworkElement.ToolTipProperty,new Binding("BalanceDetail")));((DataGridTextColumn)AccountGrid.Columns.Last()).ElementStyle.Setters.Add(new Setter(System.Windows.Automation.AutomationProperties.NameProperty,new Binding("BalanceDetail")));LightColumn(AccountGrid,"Conn","ConnLight","Connection");StateColumn(AccountGrid);OffColumn(AccountGrid);FlatColumn(AccountGrid);OrderColumns(AccountGrid,CopyColumnOrder);AccountGrid.FrozenColumnCount=2;ProportionalCopyColumns(AccountGrid);AccountGrid.GroupStyle.Add(GroupHeaderStyle());AddRow(copy,AccountGrid,2);
-            // Flatten is an emergency action: NOT an edit button, so it stays usable while a session is attached (as in 121c44e).
-            var actions=new StackPanel{Orientation=Orientation.Horizontal,HorizontalAlignment=HorizontalAlignment.Right,Margin=new Thickness(0,8,0,0)};
-            var fs=TextToolFree(Lang.T("Flatten selected"),Lang.T("Flatten highlighted follower accounts"),"flattenSelected",()=>Send("flattenSelected"));
-            fs.Foreground=Bad;fs.IsEnabled=!demo;
-            var fa=managedFlat=TextToolFree(Lang.T("Flatten managed followers"),Lang.T("Flatten active session followers only"),"flattenManaged",()=>Send("flattenManaged"));
-            fa.Foreground=Bad;fa.IsEnabled=false;
-            RefollowButton=TextToolFree(Lang.T("Re-follow closed accounts"),Lang.T("Tick again every follower that closed after a copied exit and is flat, connected and unlocked. Only LATER new entries are copied; nothing is caught up."),"refollow",()=>Send("refollow"));RefollowButton.IsEnabled=false;actions.Children.Insert(0,RefollowButton);actions.Children.Add(fs);actions.Children.Add(fa);AddRow(copy,actions,3);
-            Sections.Items.Add(new TabItem{Header=Lang.T("Monitor"),Content=copy});
-        }
-        // Page 1 (was "Risk"). Owner: UI v3 page 2 work.
-        // Page 1 (Settings). Owner: UI v3 page 2 work.
-        void BuildSettingsPage()
-        {
-            var risk=new Grid();risk.RowDefinitions.Add(new RowDefinition{Height=GridLength.Auto});risk.RowDefinitions.Add(new RowDefinition{Height=GridLength.Auto});risk.RowDefinitions.Add(new RowDefinition{Height=new GridLength(1,GridUnitType.Star)});risk.RowDefinitions.Add(new RowDefinition{Height=GridLength.Auto});
-            var session=new Border{Background=Panel,BorderBrush=Line,BorderThickness=new Thickness(1),CornerRadius=new CornerRadius(7),Padding=new Thickness(12,8,12,8),Margin=new Thickness(0,0,0,10)};var sessionBody=new StackPanel();sessionBody.Children.Add(Text(Lang.T("This session"),12,Muted));var tools=new WrapPanel{Margin=new Thickness(0,6,0,0)};
-            var batch=batchButton=Icon("\uE713",Lang.T("Batch risk / presets"),"batch",()=>Send("batch"));batch.IsEnabled=!demo;tools.Children.Add(batch);tools.Children.Add(Icon("\uE74E",Lang.T("Save settings"),"save",()=>Send("save")));tools.Children.Add(Icon("\uE787",Lang.T("Trading-day boundary / timezone"),"daySettings",()=>Send("daySettings")));tools.Children.Add(Icon("\uE769",Lang.T("Pause highlighted accounts"),"pauseSelected",()=>SetSelectedPause(true)));tools.Children.Add(Icon("\uE768",Lang.T("Resume highlighted accounts · latch unchanged / no auto-arm"),"resumeSelected",()=>SetSelectedPause(false)));
-            tools.Children.Add(new TextBlock{Text=Lang.T("Ask before:"),Foreground=Muted,FontSize=12,VerticalAlignment=VerticalAlignment.Center,Margin=new Thickness(16,6,6,0),ToolTip=Lang.T("Untick to skip that confirmation window. Unlock always requires confirmation.")});
-            Func<string,string,string,CheckBox> askSwitch=(kind,label,tip)=>{var cb=new CheckBox{Template=PlainCheckTemplate(),Content=label,Foreground=Muted,IsChecked=true,Margin=new Thickness(0,6,10,0),ToolTip=tip,Tag="ask:"+kind};System.Windows.Automation.AutomationProperties.SetName(cb,Lang.T("Ask before:")+" "+label);cb.Checked+=(s2,e2)=>{var cbk=AskChanged;if(cbk!=null)cbk(kind,true);};cb.Unchecked+=(s2,e2)=>{var cbk=AskChanged;if(cbk!=null)cbk(kind,false);};tools.Children.Add(cb);return cb;};
-            AskStartBox=askSwitch(ConfirmPrefs.Start,Lang.T("Start"),Lang.T("Confirm before Start (follower list and ratios)"));
-            AskResumeBox=askSwitch(ConfirmPrefs.Resume,Lang.T("Resume"),Lang.T("Resume new entries"));
-            AskFlatOneBox=askSwitch(ConfirmPrefs.FlatOne,Lang.T("Flat (row)"),Lang.T("Confirm before a row's Flat button closes that one account"));
-            AskFlattenBox=askSwitch(ConfirmPrefs.FlattenScope,Lang.T("Flatten selected / managed"),Lang.T("Confirm before Flatten selected / managed followers"));
-            DryRunBox=new CheckBox{Template=PlainCheckTemplate(),Content=Lang.T("Dry run"),Foreground=Warn,Margin=new Thickness(16,6,0,0),ToolTip=Lang.T("DRY RUN: decide and log every order, cancel and flatten as \"DRY RUN would send ...\" but send NOTHING. Fixed for the whole session: change it only while stopped.")};tools.Children.Add(DryRunBox);
-            tools.Children.Add(AvgWarnControl());
-            sessionBody.Children.Add(tools);columnsBarRisk=tools;session.Child=sessionBody;var top=new StackPanel();top.Children.Add(session);BuildNotifySection(top);AddRow(risk,top,0);
-            var bulkSection=new Border{Background=Panel,BorderBrush=Line,BorderThickness=new Thickness(1),CornerRadius=new CornerRadius(7),Padding=new Thickness(12,8,12,8),Margin=new Thickness(0,0,0,10)};var bulkBody=new StackPanel();bulkBody.Children.Add(Text(Lang.T("Bulk edit (highlighted follower accounts · only while stopped)"),12,Muted));var bulkRow=new WrapPanel{Margin=new Thickness(0,6,0,0)};
-            bulkField=Combo(150);bulkField.Tag="bulkField";bulkField.ToolTip=Lang.T("Which setting to change on highlighted accounts");bulkField.ItemsSource=BulkFields.Select(BulkFieldLabel).ToArray();bulkField.SelectedIndex=0;bulkRow.Children.Add(bulkField);
-            bulkValue=Input("",78);bulkValue.Tag="bulkValue";bulkValue.ToolTip=Lang.T("Amount for the highlighted accounts · account currency · 0 = off");System.Windows.Automation.AutomationProperties.SetName(bulkValue,Lang.T("Bulk amount"));bulkRow.Children.Add(bulkValue);
-            bulkValueCombo=Combo(130);bulkValueCombo.Tag="bulkValueCombo";bulkValueCombo.ToolTip=Lang.T("Value for the highlighted accounts");bulkRow.Children.Add(bulkValueCombo);
-            bulkRow.Children.Add(TextTool(Lang.T("Apply"),Lang.T("Apply the chosen setting to the highlighted follower accounts"),"bulkApply",()=>BulkClick(BulkFieldCode(),BulkFieldValue())));
-            bulkRow.Children.Add(TextTool(Lang.T("From Leader"),Lang.T("Copy the leader row's Tgt / DLL / ATM to highlighted followers (all visible if none highlighted). One-time copy; edit any row afterwards. Ratio and ticks are not copied."),"bulkLeader",()=>BulkLeaderClick()));
-            bulkBar=bulkRow;bulkBar.Tag="bulkbar";bulkField.SelectionChanged+=(s,e)=>UpdateBulkValueControl();UpdateBulkValueControl();bulkBody.Children.Add(bulkRow);bulkSection.Child=bulkBody;AddRow(risk,bulkSection,1);
-            RiskGrid=GridTable();Column(RiskGrid,"Acct","Name",140,true,Lang.T("Broker account"));Column(RiskGrid,"Alias","Alias",100,false,Lang.T("Display alias"));Column(RiskGrid,"Grp","Group",80,false,Lang.T("Account group"));Column(RiskGrid,"Tgt","TargetText",100,false,Lang.T("Daily local profit target · 0 = off"),null,true);Column(RiskGrid,"DLL","LossText",100,false,Lang.T("Daily loss limit · positive value / 0 = off"),null,true);FlatOnLimitColumn(RiskGrid);AutoRefollowColumn(RiskGrid);Column(RiskGrid,"Max","MaxText",60,false,Lang.T("Maximum exact-instrument contracts"),null,true);RiskGrid.Columns.Last().SortMemberPath="MaxContracts";var maxCol=(DataGridTextColumn)RiskGrid.Columns.Last();var maxCellStyle=new Style(typeof(DataGridCell),RiskGrid.CellStyle);var maxDefault=new DataTrigger{Binding=new Binding("MaxIsDefault"),Value=true};maxDefault.Setters.Add(new Setter(Control.BorderBrushProperty,Warn));maxDefault.Setters.Add(new Setter(Control.BorderThicknessProperty,new Thickness(1)));maxDefault.Setters.Add(new Setter(FrameworkElement.ToolTipProperty,Lang.T("Maximum one contract")));maxCellStyle.Triggers.Add(maxDefault);maxCol.CellStyle=maxCellStyle;RatioColumn(RiskGrid);Column(RiskGrid,"P/L","Pnl",95,true,Lang.T("Observed session P/L"),"N2",true);Column(RiskGrid,"CCY","Currency",55,true,Lang.T("Account currency"));Column(RiskGrid,"To Tgt","TargetRemaining",80,true,Lang.T("Amount remaining to daily target (read-only, computed from P/L)"),null,true);Column(RiskGrid,"Loss left","LossRemaining",80,true,Lang.T("How much more can be lost before the daily loss limit (read-only, computed from P/L)"),null,true);Column(RiskGrid,"Qty","Position",50,true,Lang.T("Signed position"),null,true);Column(RiskGrid,"Conn","ConnectionShown",85,true,Lang.T("Connection status"));((DataGridTextColumn)RiskGrid.Columns.Last()).SortMemberPath="Connection";Column(RiskGrid,"St","StatusShown",95,true,Lang.T("Copier / risk state"));((DataGridTextColumn)RiskGrid.Columns.Last()).SortMemberPath="Status";FullTextTip(RiskGrid,"StatusShown");Column(RiskGrid,"Preset","Preset",95,true,Lang.T("Editable firm template"));FullTextTip(RiskGrid,"Preset");Column(RiskGrid,"Cons","ConsistencyAdvice",95,true,Lang.T("Consistency advisory · not a broker guarantee"));FullTextTip(RiskGrid,"ConsistencyAdvice");OrderColumns(RiskGrid,RiskColumnOrder);
-            var action=new FrameworkElementFactory(typeof(Button));CompactCellButton(action,28);action.SetValue(Control.TemplateProperty,OffTemplate());action.SetValue(ContentControl.ContentProperty,"\uE713");action.SetValue(Control.FontFamilyProperty,new FontFamily("Segoe Fluent Icons, Segoe MDL2 Assets"));action.SetValue(Control.BackgroundProperty,Panel);action.SetValue(Control.ForegroundProperty,Ink);action.SetValue(Control.BorderBrushProperty,Line);action.SetValue(Control.PaddingProperty,new Thickness(4,1,4,1));action.SetValue(FrameworkElement.ToolTipProperty,Lang.T("Account risk / template / history"));var gearStyle=new Style(typeof(Button));var gearLocked=new DataTrigger{Binding=new Binding("IsReadOnly"){RelativeSource=new RelativeSource(RelativeSourceMode.FindAncestor,typeof(DataGrid),1)},Value=true};gearLocked.Setters.Add(new Setter(UIElement.IsEnabledProperty,false));gearStyle.Triggers.Add(gearLocked);action.SetValue(FrameworkElement.StyleProperty,gearStyle);action.AddHandler(ButtonBase.ClickEvent,new RoutedEventHandler((s,e)=>{if(!editable){e.Handled=true;return;}var r=(s as FrameworkElement).DataContext as AccountRow;if(r!=null&&RowSettings!=null)RowSettings(r);}));RiskGrid.Columns.Add(new DataGridTemplateColumn{Header="⚙",Width=40,CellTemplate=new DataTemplate{VisualTree=action}});AddRow(risk,RiskGrid,2);
-            AddRow(risk,new TextBlock{Text=Lang.T("OFF cancels owned entries, retains exits · Re-follow explicit / only when clean · ATM OFF may be unprotected · Local guards only"),Foreground=Muted,FontSize=11,TextWrapping=TextWrapping.Wrap,Margin=new Thickness(0,10,0,0)},3);Sections.Items.Add(new TabItem{Header=Lang.T("Settings"),Content=risk});
-        }
-        // Page 2 (Logs). Owner: UI v3 page 3 work.
-        void BuildLogPage()
-        {
-            var logPanel=new Grid();logPanel.RowDefinitions.Add(new RowDefinition{Height=GridLength.Auto});logPanel.RowDefinitions.Add(new RowDefinition{Height=GridLength.Auto});logPanel.RowDefinitions.Add(new RowDefinition{Height=new GridLength(1,GridUnitType.Star)});
-            AddRow(logPanel,new TextBlock{Text=Lang.T("Protective orders mirror leader orders. Check provider confirmations in NinjaTrader."),Foreground=Warn,FontSize=12,TextWrapping=TextWrapping.Wrap,Margin=new Thickness(0,0,0,10)},0);
-            var logTools=new WrapPanel{Margin=new Thickness(0,0,0,8)};
-            LogLevelBox=Combo(96);LogLevelBox.Tag="logLevel";LogLevelBox.ItemsSource=new[]{Lang.T("All")}.Concat(LogClassifier.Levels.Select(x=>Lang.T(x))).ToArray();LogLevelBox.SelectedIndex=0;LogLevelBox.ToolTip=Lang.T("Show only one severity level");LogLevelBox.SelectionChanged+=(s,e)=>{if(logView!=null)logView.Refresh();};logTools.Children.Add(Labeled(Lang.T("Level"),LogLevelBox));
-            LogAccountBox=Combo(150);LogAccountBox.Tag="logAccount";LogAccountBox.ToolTip=Lang.T("Show only one account");LogAccountBox.DropDownOpened+=(s,e)=>RefreshLogAccounts();LogAccountBox.SelectionChanged+=(s,e)=>{if(logView!=null)logView.Refresh();};RefreshLogAccounts();logTools.Children.Add(Labeled(Lang.T("Account"),LogAccountBox));
-            LogSearchBox=Input("",150);LogSearchBox.Tag="logSearch";LogSearchBox.ToolTip=Lang.T("Search the log text");LogSearchBox.TextChanged+=(s,e)=>{if(logView!=null)logView.Refresh();};logTools.Children.Add(Labeled("⌕",LogSearchBox,17));
-            LogAutoBox=new CheckBox{Template=PlainCheckTemplate(),Content=Lang.T("Auto-scroll"),Foreground=Muted,IsChecked=true,Margin=new Thickness(0,2,10,0),Tag="logAuto"};logTools.Children.Add(LogAutoBox);
-            LogPlainBox=new CheckBox{Template=PlainCheckTemplate(),Content=Lang.T("Plain text"),Foreground=Muted,Margin=new Thickness(0,2,10,0),Tag="logPlain"};logTools.Children.Add(LogPlainBox);
-            logTools.Children.Add(TextToolFree(Lang.T("Export (account names masked)"),Lang.T("Write this log to a file with account names masked"),"logExport",()=>{var cb=ExportLog;if(cb!=null)cb();}));
-            logTools.Children.Add(TextTool(Lang.T("Clear log"),Lang.T("Clear this log view (does not affect settings, orders or saved latches)"),"logClear",()=>{ClearLog();var cb=ClearQueue;if(cb!=null)cb();}));
-            AddRow(logPanel,logTools,1);
-            var body=new Grid();
-            LogGrid=GridTable();LogGrid.IsReadOnly=true;LogGrid.Tag="logGrid";BuildLogColumns();
-            LogBox=Input("",double.NaN);LogBox.IsReadOnly=true;LogBox.FontFamily=new FontFamily("Consolas");LogBox.FontSize=12;LogBox.Foreground=Brush("#E4E1EC");LogBox.VerticalContentAlignment=VerticalAlignment.Top;LogBox.VerticalScrollBarVisibility=ScrollBarVisibility.Auto;LogBox.HorizontalScrollBarVisibility=ScrollBarVisibility.Auto;LogBox.Visibility=Visibility.Collapsed;LogBox.Tag="logPlainBox";
-            body.Children.Add(LogGrid);body.Children.Add(LogBox);
-            LogPlainBox.Checked+=(s,e)=>SetLogView(true);LogPlainBox.Unchecked+=(s,e)=>SetLogView(false);
-            AddRow(logPanel,body,2);
-            logTab=new TabItem{Header=Lang.T("Logs"),Content=logPanel};Sections.Items.Add(logTab);
-            logView=CollectionViewSource.GetDefaultView(logRows);logView.Filter=LogMatches;LogGrid.ItemsSource=logView;
-            Sections.SelectionChanged+=(s,e)=>{if(Sections.SelectedIndex==2){LogUnseen=0;UpdateLogTabHeader();RefreshLogAccounts();}};
-            Sections.SelectedIndex=0;
-        }
-        void BuildLogColumns()
-        {
-            LogGrid.Columns.Add(new DataGridTextColumn{Header=Lang.T("Time"),Binding=new Binding("Time"){Mode=BindingMode.OneWay,StringFormat="HH:mm:ss",ConverterCulture=CultureInfo.InvariantCulture},Width=78,IsReadOnly=true});
-            var lvl=new FrameworkElementFactory(typeof(TextBlock));lvl.SetBinding(TextBlock.TextProperty,new Binding("LevelText"){Mode=BindingMode.OneWay});lvl.SetValue(FrameworkElement.MarginProperty,new Thickness(9,0,9,0));lvl.SetValue(FrameworkElement.VerticalAlignmentProperty,VerticalAlignment.Center);
-            // No local Foreground on the cell: a local value outranks these style triggers and every level would stay Muted.
-            var lvStyle=new Style(typeof(TextBlock));lvStyle.Setters.Add(new Setter(TextBlock.ForegroundProperty,Muted));LogLevelTrigger(lvStyle,"Info",Muted);LogLevelTrigger(lvStyle,"Order",Good);LogLevelTrigger(lvStyle,"Warn",Warn);LogLevelTrigger(lvStyle,"Lock",Bad);LogLevelTrigger(lvStyle,"Error",Bad,true);lvl.SetValue(FrameworkElement.StyleProperty,lvStyle);
-            LogGrid.Columns.Add(new DataGridTemplateColumn{Header=Lang.T("Level"),Width=62,IsReadOnly=true,CellTemplate=new DataTemplate{VisualTree=lvl}});
-            var acct=new DataGridTextColumn{Header=Lang.T("Account"),Binding=new Binding("Account"){Mode=BindingMode.OneWay},Width=150,IsReadOnly=true};acct.ElementStyle=LogTextStyle("Account");LogGrid.Columns.Add(acct);
-            LogGrid.Columns.Add(new DataGridTextColumn{Header=Lang.T("Category"),Binding=new Binding("CategoryText"){Mode=BindingMode.OneWay},Width=92,IsReadOnly=true});
-            var msg=new DataGridTextColumn{Header=Lang.T("Message"),Binding=new Binding("MessageText"){Mode=BindingMode.OneWay},Width=new DataGridLength(1,DataGridLengthUnitType.Star),MinWidth=200,IsReadOnly=true};msg.ElementStyle=LogTextStyle("MessageText");LogGrid.Columns.Add(msg);
-        }
-        static Style LogTextStyle(string tooltipPath)
-        {
-            var s=new Style(typeof(TextBlock));s.Setters.Add(new Setter(TextBlock.TextTrimmingProperty,TextTrimming.CharacterEllipsis));if(!string.IsNullOrEmpty(tooltipPath))s.Setters.Add(new Setter(FrameworkElement.ToolTipProperty,new Binding(tooltipPath){Mode=BindingMode.OneWay}));return s;
-        }
-        static void LogLevelTrigger(Style s,string level,Brush brush,bool bold=false)
-        {
-            var t=new DataTrigger{Binding=new Binding("Level"),Value=level};t.Setters.Add(new Setter(TextBlock.ForegroundProperty,brush));if(bold)t.Setters.Add(new Setter(TextBlock.FontWeightProperty,FontWeights.Bold));s.Triggers.Add(t);
-        }
-        void RefreshLogAccounts()
-        {
-            int keep=LogAccountBox.SelectedIndex;
-            var items=new List<string>{Lang.T("All")};
-            foreach(var r in Rows)items.Add(string.IsNullOrEmpty(r.Alias)?r.Name:r.Alias);
-            LogAccountBox.ItemsSource=items.ToArray();LogAccountBox.SelectedIndex=(keep>=0&&keep<items.Count)?keep:0;
-            if(logView!=null)logView.Refresh();
-        }
-        bool LogMatches(object o)
-        {
-            var l=o as LogLine;if(l==null)return false;
-            int li=LogLevelBox==null?0:LogLevelBox.SelectedIndex;if(li>0&&li<=LogClassifier.Levels.Length&&l.Level!=LogClassifier.Levels[li-1])return false;
-            if(LogAccountBox!=null&&LogAccountBox.SelectedIndex>0){string sel=LogAccountBox.SelectedItem as string;string want=null;if(sel!=null){var row=Rows.FirstOrDefault(r=>r.Name==sel||r.Alias==sel);if(row!=null)want=row.Name;}if(want!=null&&l.Account!=want)return false;}
-            string q=LogSearchBox==null?"":(LogSearchBox.Text??"").Trim();if(q.Length>0&&(l.Text??"").IndexOf(q,StringComparison.OrdinalIgnoreCase)<0)return false;
-            return true;
-        }
-        void SetLogView(bool plain)
-        {
-            if(LogGrid!=null)LogGrid.Visibility=plain?Visibility.Collapsed:Visibility.Visible;
-            if(LogBox!=null)LogBox.Visibility=plain?Visibility.Visible:Visibility.Collapsed;
-            RebuildPlain();
-            if(plain&&LogBox!=null)LogBox.ScrollToEnd();
-        }
-        // Plain text is only kept while the plain view is shown (review: an always-on string copy grew without bound on the UI thread).
-        // It is rebuilt from logRows (capped at 2000) when the view is opened, then appended with AppendText (no full copy per line).
-        bool PlainShown{get{return LogPlainBox!=null&&LogPlainBox.IsChecked==true;}}
-        static string PlainLine(LogLine l){return l.Time.ToString("HH:mm:ss",CultureInfo.InvariantCulture)+"  "+Lang.Show(l.Text);}
-        void AppendLogPlain(LogLine l)
-        {
-            if(LogBox==null||!PlainShown)return;
-            if(LogBox.LineCount>2200){RebuildPlain();return;}
-            LogBox.AppendText((LogBox.Text.Length==0?"":Environment.NewLine)+PlainLine(l));
-        }
-        void RebuildPlain(){if(LogBox==null)return;LogBox.Text=PlainShown?string.Join(Environment.NewLine,logRows.Select(PlainLine)):"";}
-        void UpdateLogTabHeader(){if(logTab!=null)logTab.Header=LogUnseen>0?Lang.T("Logs")+" ("+LogUnseen+")":Lang.T("Logs");}
-        void ScrollLogToEnd()
-        {
-            if(LogGrid!=null&&logRows.Count>0)LogGrid.ScrollIntoView(logRows[logRows.Count-1]);
-            if(LogBox!=null&&LogPlainBox!=null&&LogPlainBox.IsChecked==true)LogBox.ScrollToEnd();
-        }
-        internal void AddLog(LogLine l)
-        {
-            if(l==null)return;
-            while(logRows.Count>=2000)logRows.RemoveAt(0);
-            logRows.Add(l);
-            if((l.Level=="Warn"||l.Level=="Lock"||l.Level=="Error")&&Sections.SelectedIndex!=2)LogUnseen++;
-            UpdateLogTabHeader();AppendLogPlain(l);
-            if(LogAutoBox!=null&&LogAutoBox.IsChecked==true&&Sections.SelectedIndex==2)ScrollLogToEnd();
-        }
-        internal void RebuildLog(IEnumerable<LogLine> lines,string plainText)
-        {
-            logRows.Clear();if(lines!=null)foreach(var l in lines)if(l!=null)logRows.Add(l);
-            if(LogBox!=null){RebuildPlain();LogBox.ScrollToEnd();}
-            UpdateLogTabHeader();
-        }
-        // Display order for the account tables: leader first, then the clicked column (if any), then the original account order.
-        // A full comparer (not SortDescriptions) because WPF's sort is not stable and would shuffle followers with equal keys.
-        sealed class LeaderFirstOrder : System.Collections.IComparer
-        {
-            readonly IList<AccountRow> rows;readonly System.Reflection.PropertyInfo prop;readonly int sign;
-            public LeaderFirstOrder(IList<AccountRow> rows,string path,ListSortDirection dir){this.rows=rows;prop=string.IsNullOrEmpty(path)?null:typeof(AccountRow).GetProperty(path);sign=dir==ListSortDirection.Descending?-1:1;}
-            public int Compare(object x,object y)
-            {
-                var a=x as AccountRow;var b=y as AccountRow;if(a==null||b==null)return 0;
-                int c=a.LeaderRank.CompareTo(b.LeaderRank);if(c!=0)return c;
-                if(prop!=null){c=sign*System.Collections.Comparer.DefaultInvariant.Compare(prop.GetValue(a,null),prop.GetValue(b,null));if(c!=0)return c;}
-                return rows.IndexOf(a).CompareTo(rows.IndexOf(b));
+                var grip=Node<Border>();grip.SetValue(System.Windows.Controls.Border.BackgroundProperty,Neutral);
+                grip.SetValue(System.Windows.Controls.Border.CornerRadiusProperty,new CornerRadius(5));
+                grip.SetValue(FrameworkElement.MarginProperty,new Thickness(2));
+                Thumb=new Thumb{Template=new ControlTemplate(typeof(Thumb)){VisualTree=grip}};
+                var hit=Node<Border>();hit.SetValue(System.Windows.Controls.Border.BackgroundProperty,Brushes.Transparent);
+                var empty=new ControlTemplate(typeof(RepeatButton)){VisualTree=hit};
+                DecreaseRepeatButton=new RepeatButton{Template=empty};
+                IncreaseRepeatButton=new RepeatButton{Template=empty};
+                Loaded+=(s,e)=>{
+                    bool h=Orientation==Orientation.Horizontal;
+                    DecreaseRepeatButton.Command=h?ScrollBar.PageLeftCommand:ScrollBar.PageUpCommand;
+                    IncreaseRepeatButton.Command=h?ScrollBar.PageRightCommand:ScrollBar.PageDownCommand;
+                };
             }
         }
-        // Column-header sort that keeps the leader row on top. Replaces DataGrid's default, which clears every SortDescription.
-        void SortKeepingLeaderFirst(object sender,DataGridSortingEventArgs e)
+        static void Scroll(ResourceDictionary r)
         {
-            var g=sender as DataGrid;var col=e.Column;if(g==null||col==null||string.IsNullOrEmpty(col.SortMemberPath))return;
-            e.Handled=true;
-            try{g.CommitEdit(DataGridEditingUnit.Row,true);}catch(InvalidOperationException){return;}
-            var dir=col.SortDirection==ListSortDirection.Ascending?ListSortDirection.Descending:ListSortDirection.Ascending;
-            foreach(var grid in new[]{AccountGrid,RiskGrid})foreach(var c in grid.Columns)if(c!=col)c.SortDirection=null;
-            col.SortDirection=dir;
-            ((ListCollectionView)view).CustomSort=new LeaderFirstOrder(Rows,col.SortMemberPath,dir);
+            var track=Node<ScrollTrack>(null,"PART_Track");
+            track.SetBinding(Track.OrientationProperty,Parent("Orientation"));
+            track.SetValue(Track.IsDirectionReversedProperty,true);
+            var style=Skin<ScrollBar>(r,Surface,new Thickness(),track);
+            var template=Template(style);
+            style.Setters.Add(new Setter(FrameworkElement.WidthProperty,13d));
+            var horizontal=new Trigger{Property=ScrollBar.OrientationProperty,Value=Orientation.Horizontal};
+            horizontal.Setters.Add(new Setter(FrameworkElement.WidthProperty,double.NaN));
+            horizontal.Setters.Add(new Setter(FrameworkElement.HeightProperty,13d));style.Triggers.Add(horizontal);
+            When(template,ScrollBar.OrientationProperty,Orientation.Horizontal,"PART_Track",Track.IsDirectionReversedProperty,false);
         }
-        // Re-sorts after the leader changes (Role is not a live-sorted property). Skipped while a cell is being edited.
-        public void ResortLeaderFirst()
+        internal static void Apply(FrameworkElement root)
         {
-            try{AccountGrid.CommitEdit(DataGridEditingUnit.Row,true);RiskGrid.CommitEdit(DataGridEditingUnit.Row,true);view.Refresh();}
-            catch(InvalidOperationException){}
+            root.UseLayoutRounding=true;root.SnapsToDevicePixels=true;
+            root.SetValue(TextElement.FontFamilyProperty,Font);root.SetValue(TextElement.ForegroundProperty,TextPrimary);
+            root.SetValue(TextElement.FontSizeProperty,13d);
+            var r=root.Resources;
+            r[SystemColors.WindowBrushKey]=Input;r[SystemColors.ControlBrushKey]=Surface;
+            r[SystemColors.WindowTextBrushKey]=TextPrimary;r[SystemColors.ControlTextBrushKey]=TextPrimary;
+            r[SystemColors.HighlightBrushKey]=Selected;r[SystemColors.HighlightTextBrushKey]=TextPrimary;
+            var pad=new Thickness(9,4,9,4);
+            var frame=Frame();Presenter(frame).SetBinding(FrameworkElement.HorizontalAlignmentProperty,Parent("HorizontalContentAlignment"));
+            var button=Template(Skin<Button>(r,SurfaceRaised,pad,frame,true));
+            When(button,ButtonBase.IsPressedProperty,true,"Frame",UIElement.OpacityProperty,0.75);
+            frame=Frame();Node<ScrollViewer>(frame,"PART_ContentHost");
+            var text=Skin<TextBox>(r,Input,new Thickness(8,4,8,4),frame,true);
+            text.Setters.Add(new Setter(TextBoxBase.CaretBrushProperty,Gold));
+            text.Setters.Add(new Setter(TextBoxBase.SelectionBrushProperty,Gold));
+            Choice<CheckBox>(r,false);Choice<RadioButton>(r,true);Combo(r);Scroll(r);
+            Skin<ListBox>(r,Input,new Thickness(2));
+            Item<ListBoxItem>(r,"Content",ListBoxItem.IsSelectedProperty,Input,new Thickness(8,8,8,8));
+            Skin<DataGrid>(r,Surface,new Thickness());
+            Item<DataGridColumnHeader>(r,"Content",null,SurfaceRaised,new Thickness(6,5,6,5));
+            frame=Frame();Presenter(frame);
+            var cell=Skin<DataGridCell>(r,Brushes.Transparent,new Thickness(5,0,5,0),frame);
+            cell.Setters.Add(new Setter(Control.ForegroundProperty,new Binding("Foreground"){RelativeSource=new RelativeSource(RelativeSourceMode.FindAncestor,typeof(DataGridRow),1)}));
+            frame=Frame();Node<DataGridCellsPresenter>(frame);
+            var row=Template(Skin<DataGridRow>(r,Surface,new Thickness(),frame));
+            When(row,UIElement.IsMouseOverProperty,true,"Frame",System.Windows.Controls.Border.BackgroundProperty,Hover);
+            When(row,DataGridRow.IsSelectedProperty,true,"Frame",System.Windows.Controls.Border.BackgroundProperty,Selected);
+            var tabs=Node<DockPanel>();var strip=Node<TabPanel>(tabs);
+            strip.SetValue(DockPanel.DockProperty,Dock.Top);strip.SetValue(Panel.IsItemsHostProperty,true);
+            var page=Node<ContentPresenter>(tabs,"PART_SelectedContentHost");page.SetValue(ContentPresenter.ContentSourceProperty,"SelectedContent");
+            Skin<TabControl>(r,Canvas,new Thickness(),tabs);
+            Item<TabItem>(r,"Header",TabItem.IsSelectedProperty,Canvas,new Thickness(18,9,18,9));
+            var tab=(Style)r[typeof(TabItem)];var active=new Trigger{Property=TabItem.IsSelectedProperty,Value=true};
+            active.Setters.Add(new Setter(Control.ForegroundProperty,Gold));tab.Triggers.Add(active);
+            frame=Frame();Node<ItemsPresenter>(Node<ScrollViewer>(frame));
+            Skin<ContextMenu>(r,SurfaceRaised,new Thickness(4),frame,true);
+            Item<MenuItem>(r,"Header",MenuItem.IsHighlightedProperty,SurfaceRaised,pad);
+            frame=Frame();Presenter(frame);
+            var tip=Skin<ToolTip>(r,SurfaceRaised,pad,frame,true);
+            tip.Setters.Add(new Setter(FrameworkElement.MaxWidthProperty,520d));
         }
-        // Column order by importance (user request). Monitor: who -> is it safe (state, connection) -> exposure (qty, P/L, balance) ->
-        // sizing and limits -> row actions on the far right. Settings: who -> sizing (Ratio, Max) -> limits -> distance to limits -> live values -> notes.
-        internal static readonly string[] CopyColumnOrder={"On","Acct","Alias","State","Conn","Qty","Drift","P/L","Bal","Ratio","Tgt","DLL","ATM","Off","Flat"};
-        internal static readonly string[] RiskColumnOrder={"Acct","Alias","Grp","Preset","Ratio","Max","Tgt","DLL","FlatLim","AutoRefollow","To Tgt","Loss left","P/L","Qty","CCY","St","Conn","Cons"};
-        static void OrderColumns(DataGrid g,string[] keys)
-        {
-            int at=0;
-            foreach(var k in keys){var c=g.Columns.FirstOrDefault(x=>ColumnKey(x)==k);if(c==null)continue;int from=g.Columns.IndexOf(c);if(from!=at)g.Columns.Move(from,at);at++;}
-        }
-        // Page 3 (Issues): locks, settings notes and the header notice, with Unlock all. Its own tab so the Monitor table keeps
-        // the full height when many accounts are listed (user request). Appended last so the Monitor/Settings/Logs indexes do not move.
-        TabItem issuesTab;int IssueCount;string issuesSignature;
-        void BuildIssuesPage()
-        {
-            var page=new Grid{Tag="banner"};page.RowDefinitions.Add(new RowDefinition{Height=GridLength.Auto});page.RowDefinitions.Add(new RowDefinition{Height=new GridLength(1,GridUnitType.Star)});
-            var head=new DockPanel{Margin=new Thickness(0,0,0,10)};
-            var unlock=TextTool(Lang.T("Unlock all"),Lang.T("Unlock every locked follower that is flat, connected and no longer at a risk limit (one confirmation). The others stay locked with their reason in Logs. Does NOT start copying."),"unlockAll",()=>Send("unlockAll"));
-            DockPanel.SetDock(unlock,Dock.Left);head.Children.Add(unlock);
-            issuesEmpty=Text(Lang.T("No locks or notes."),12,Muted);issuesEmpty.Margin=new Thickness(12,0,0,0);head.Children.Add(issuesEmpty);
-            AddRow(page,head,0);
-            issuesLines=new StackPanel{Tag="issues"};
-            var scroll=new ScrollViewer{VerticalScrollBarVisibility=ScrollBarVisibility.Auto,HorizontalScrollBarVisibility=ScrollBarVisibility.Disabled,Content=issuesLines};
-            AddRow(page,scroll,1);
-            issuesTab=new TabItem{Header=Lang.T("Issues"),Content=page};Sections.Items.Add(issuesTab);
-        }
-        TextBlock issuesEmpty;
-        void UpdateIssuesTabHeader(){if(issuesTab==null)return;issuesTab.Header=IssueCount>0?Lang.T("Issues")+" ("+IssueCount+")":Lang.T("Issues");issuesTab.Foreground=IssueCount>0?Warn:null;}
-        // Row 3 footer: counts, session text, advice and locked lines.
-        void BuildFooter()
-        {
-            var footer=new DockPanel{Margin=new Thickness(0,10,0,0)};lockedLine=Text("",12,Bad);lockedLine.FontWeight=FontWeights.SemiBold;lockedLine.Margin=new Thickness(12,0,12,0);DockPanel.SetDock(lockedLine,Dock.Right);footer.Children.Add(lockedLine);adviceLine=Text("",12,Warn);adviceLine.Margin=new Thickness(12,0,12,0);DockPanel.SetDock(adviceLine,Dock.Right);footer.Children.Add(adviceLine);selection=Text("",12,Muted);DockPanel.SetDock(selection,Dock.Right);footer.Children.Add(selection);SessionText=Text(Lang.T("Disarmed"),11,Muted);SessionText.Margin=new Thickness(12,0,12,0);DockPanel.SetDock(SessionText,Dock.Right);footer.Children.Add(SessionText);summary=Text("",12,Muted);footer.Children.Add(summary);AddRow(this,footer,3);
-        }
-        void OnFollowRequested(AccountRow row,bool enabled){if(!demo&&FollowRow!=null)FollowRow(row,enabled);UpdateCards();}
-        bool Matches(object value){var r=value as AccountRow;if(r==null)return false;string q=search.Text.Trim();if(q.Length>0&&!(r.Name+" "+r.Alias+" "+r.Group+" "+r.Preset).ToLowerInvariant().Contains(q.ToLowerInvariant()))return false;int f=filter.SelectedIndex;return f==1?r.Enabled:f==2?r.Paused||r.Latch.Locked:f==3?r.Status=="Target hit":true;}
-        void Send(string c){if(demo)return;var cmd=Command;if(cmd!=null)cmd(c);}
-        public bool GroupByAccount{get{return view.GroupDescriptions.Count>0;}set{view.GroupDescriptions.Clear();if(value)view.GroupDescriptions.Add(new PropertyGroupDescription("Group"));if(groupBox!=null&&groupBox.IsChecked!=value)groupBox.IsChecked=value;}}
-        public bool FocusSearch(){if(!search.IsEnabled)return false;Sections.SelectedIndex=0;search.Focus();search.SelectAll();return true;}
-        public void SelectAllAccounts(){search.Clear();filter.SelectedIndex=0;view.Refresh();AccountGrid.SelectAll();}
-        public void SelectVisible(){AccountGrid.UnselectAll();foreach(var r in view.Cast<AccountRow>())AccountGrid.SelectedItems.Add(r);}
-        public void TickVisible(bool on){if(!editable)return;foreach(var r in view.Cast<AccountRow>().ToArray())if(r.CanFollow){r.Enabled=on;r.Changed();}UpdateCards();}
+    }
 
-        public string SelectionSummary {get{return selection.Text;}}
-        static IEnumerable<TextBox> Inputs(DependencyObject parent)
-        {for(int i=0;i<VisualTreeHelper.GetChildrenCount(parent);i++){var child=VisualTreeHelper.GetChild(parent,i);var input=child as TextBox;if(input!=null)yield return input;foreach(var nested in Inputs(child))yield return nested;}}
+    internal static class ControlFactory
+    {
+        internal static T Identify<T>(T element,string key) where T:FrameworkElement
+        {
+            System.Windows.Automation.AutomationProperties.SetAutomationId(element,key);
+            System.Windows.Automation.AutomationProperties.SetName(element,Lang.T(key));return element;
+        }
+        internal static TextBlock Text(string value,Brush ink=null,double size=13,bool number=false)
+        {
+            return new TextBlock{Text=value,Foreground=ink??CopierTheme.TextPrimary,FontSize=size,
+                FontFamily=number?CopierTheme.Mono:CopierTheme.Font,TextWrapping=TextWrapping.Wrap,
+                VerticalAlignment=VerticalAlignment.Center,Margin=new Thickness(0,3,0,3)};
+        }
+        internal static Button Button(string key,Action action,bool primary=false,bool danger=false)
+        {
+            var b=Identify(new Button{Content=Lang.T(key),HorizontalContentAlignment=HorizontalAlignment.Center,
+                Background=primary?CopierTheme.Gold:CopierTheme.SurfaceRaised,
+                Foreground=primary?CopierTheme.DarkInk:danger?CopierTheme.Crimson:CopierTheme.TextPrimary,
+                MinHeight=34,Margin=new Thickness(0,3,6,3)},key);
+            b.Click+=(s,e)=>action();return b;
+        }
+        internal static CheckBox Check(string key,bool on=false)
+        {return Identify(new CheckBox{Content=Lang.T(key),IsChecked=on,MinHeight=28,VerticalContentAlignment=VerticalAlignment.Center,Margin=new Thickness(0,5,12,5)},key);}
+        internal static TextBox Input(string key,string value="",double width=172)
+        {
+            var box=Identify(new TextBox{Text=value,Width=width,MinHeight=32,VerticalContentAlignment=VerticalAlignment.Center,
+                Margin=new Thickness(0,4,8,4),ToolTip=Lang.T(key)},key);
+            // WPF creates a system-colored edit menu outside the logical tree unless supplied explicitly.
+            var menu=new ContextMenu();box.ContextMenu=menu;
+            menu.Opened+=(s,e)=>{
+                if(menu.Items.Count>0)return;
+                CopierTheme.Apply(menu);
+                foreach(var command in new[]{System.Windows.Input.ApplicationCommands.Cut,System.Windows.Input.ApplicationCommands.Copy,
+                    System.Windows.Input.ApplicationCommands.Paste,System.Windows.Input.ApplicationCommands.SelectAll})
+                    menu.Items.Add(new MenuItem{Header=Lang.T(command==System.Windows.Input.ApplicationCommands.Copy?"Copy text":
+                        command==System.Windows.Input.ApplicationCommands.SelectAll?"Select All":command.Name),Command=command,CommandTarget=box});
+            };
+            return box;
+        }
+        internal static ComboBox Combo(string key,IEnumerable<string> options,double width=174)
+        {return Identify(new ComboBox{ItemsSource=options.ToArray(),Width=width,SelectedIndex=0,MinHeight=32,MaxDropDownHeight=300,Margin=new Thickness(0,4,8,4)},key);}
+        internal static WrapPanel Wrap(params UIElement[] elements)
+        {var panel=new WrapPanel();foreach(var e in elements)panel.Children.Add(e);return panel;}
+        internal static StackPanel Stack(params UIElement[] elements)
+        {var panel=new StackPanel();foreach(var e in elements)panel.Children.Add(e);return panel;}
+        internal static DockPanel Fill(UIElement body,UIElement top=null,UIElement bottom=null,UIElement left=null,UIElement right=null)
+        {
+            var d=new DockPanel();
+            Action<UIElement,Dock> add=(e,side)=>{if(e!=null){DockPanel.SetDock(e,side);d.Children.Add(e);}};
+            add(top,Dock.Top);add(bottom,Dock.Bottom);add(left,Dock.Left);add(right,Dock.Right);d.Children.Add(body);return d;
+        }
+        internal static Border Card(UIElement child,int pad=12)
+        {return new Border{Background=CopierTheme.Surface,BorderBrush=CopierTheme.Border,BorderThickness=new Thickness(1),
+            CornerRadius=new CornerRadius(6),Padding=new Thickness(pad),Child=child,Margin=new Thickness(0,4,6,4)};}
+        internal static ScrollViewer Scroll(UIElement body)
+        {return new ScrollViewer{Content=body,VerticalScrollBarVisibility=ScrollBarVisibility.Auto,HorizontalScrollBarVisibility=ScrollBarVisibility.Disabled};}
+        internal static DockPanel Field(string label,FrameworkElement control)
+        {
+            var title=Text(Lang.T(label),CopierTheme.TextSecondary);title.Width=202;
+            control.HorizontalAlignment=HorizontalAlignment.Left;return Fill(control,null,null,title);
+        }
+        internal static TextBlock Heading(string key)
+        {
+            var t=Text(Lang.T(key),CopierTheme.Gold,15);t.FontWeight=FontWeights.SemiBold;t.Margin=new Thickness(0,12,0,6);return t;
+        }
+        internal static ContextMenu Menu(Button owner)
+        {
+            var menu=new ContextMenu{PlacementTarget=owner,Placement=PlacementMode.Bottom,MaxHeight=440};
+            CopierTheme.Apply(menu);return menu;
+        }
+        internal static void Add(ContextMenu menu,string caption,Action action)
+        {
+            var item=new MenuItem{Header=caption,IsEnabled=action!=null,Foreground=action==null?CopierTheme.Gold:CopierTheme.TextPrimary};
+            if(action!=null)item.Click+=(s,e)=>action();menu.Items.Add(item);
+        }
+    }
+    // Each form owns its controls and reads into an isolated clone on every preview.
+    internal sealed class SettingsForm
+    {
+        static readonly Dictionary<string,string> Labels=new Dictionary<string,string>{
+            {"SizingMode","Sizing Mode"},{"Ratio","Ratio"},{"FixedQuantity","Fixed Qty"},{"RoundingMode","Rounding"},
+            {"MaxContracts","Max Contracts"},{"CapBehavior","Cap Behavior"},{"CopyAtm","Mirror TP/SL"},
+            {"AutoRefollow","Auto Re-follow"},{"Target","Daily Target"},{"Loss","Daily Loss"},
+            {"FlatOnLimit","Flat on Limit"},{"Group","Group"},{"Alias","Alias"},{"Floor","Equity Floor"},
+            {"TrailDistance","Local Trailing DD · distance"},{"Consistency","Consistency (%)"},
+            {"BestDay","Best Day"},{"TotalProfit","Total Profit"}};
+        static readonly Dictionary<string,string[]> Options=new Dictionary<string,string[]>{
+            {"SizingMode",new[]{"Ratio","Fixed"}},{"RoundingMode",new[]{"Floor","Nearest","Ceiling"}},{"CapBehavior",new[]{"Clamp","Skip"}}};
+        internal static readonly string[] CopyFields={"SizingMode","Ratio","FixedQuantity","RoundingMode","MaxContracts","CapBehavior","CopyAtm","AutoRefollow"};
+        internal static readonly string[] BulkFields=CopyFields.Concat(new[]{"Target","Loss","FlatOnLimit","Group"}).ToArray();
+        internal static readonly string[] RiskFields={"Target","Loss","FlatOnLimit","Floor","TrailDistance","Consistency","BestDay","TotalProfit"};
+        internal readonly Dictionary<string,Control> Inputs=new Dictionary<string,Control>();
+        internal readonly Dictionary<string,CheckBox> Gates=new Dictionary<string,CheckBox>();
+        internal readonly TextBlock Preview=Text("",CopierTheme.Gold,15);
+        internal readonly StackPanel Body=new StackPanel();
+        internal Action Changed;
+        readonly bool bulk;
+        readonly RiskSettings basis;
+        internal SettingsForm(RiskSettings initial,string[] fields,bool batch=false)
+        {
+            basis=initial.Clone();bulk=batch;
+            foreach(string key in fields)
+            {
+                string label=Labels[key];var field=typeof(RiskSettings).GetField(key);
+                Control input;
+                if(Options.ContainsKey(key))
+                {
+                    var c=Combo(label,Options[key].Select(x=>Lang.T(x)),190);
+                    c.SelectionChanged+=(s,e)=>Update();input=c;
+                }
+                else if(field.FieldType==typeof(bool))
+                {
+                    var c=Check("On");c.Click+=(s,e)=>Update();input=c;
+                }
+                else
+                {
+                    var box=Input(label,"",190);box.TextChanged+=(s,e)=>Update();input=box;
+                }
+                Inputs[key]=input;
+                if(bulk||new[]{"Target","Loss","Floor","TrailDistance","Consistency"}.Contains(key))
+                {
+                    var gate=Check(label);gate.Width=242;
+                    gate.Click+=(s,e)=>Update();Gates[key]=gate;
+                    Body.Children.Add(Wrap(gate,input));
+                }
+                else Body.Children.Add(Field(label,input));
+            }
+            Load(initial);Update();
+        }
+        bool loading;
+        internal void Load(RiskSettings value)
+        {
+            loading=true;
+            foreach(var pair in Inputs)
+            {
+                string key=pair.Key;var field=typeof(RiskSettings).GetField(key);
+                object raw=field.GetValue(value);
+                if(Options.ContainsKey(key))((ComboBox)pair.Value).SelectedIndex=Array.IndexOf(Options[key],(string)raw);
+                else if(pair.Value is CheckBox)((CheckBox)pair.Value).IsChecked=(bool)raw;
+                else ((TextBox)pair.Value).Text=SettingsStore.FieldText(raw);
+                if(!bulk&&Gates.ContainsKey(key))Gates[key].IsChecked=key=="TrailDistance"?value.LocalTrail:(double)raw>0;
+            }
+            loading=false;Update();
+        }
+        internal string[] CheckedFields {get{return Gates.Where(x=>x.Value.IsChecked==true).Select(x=>x.Key).ToArray();}}
+        internal RiskSettings Read()
+        {
+            var value=basis.Clone();
+            foreach(var pair in Inputs)
+            {
+                string key=pair.Key;var field=typeof(RiskSettings).GetField(key);
+                if(Gates.ContainsKey(key)&&Gates[key].IsChecked!=true)
+                {
+                    if(!bulk){if(key=="TrailDistance")value.LocalTrail=false;else field.SetValue(value,0d);}
+                    continue;
+                }
+                if(Options.ContainsKey(key))field.SetValue(value,Options[key][((ComboBox)pair.Value).SelectedIndex]);
+                else if(pair.Value is CheckBox)field.SetValue(value,((CheckBox)pair.Value).IsChecked==true);
+                else
+                {
+                    var raw=((TextBox)pair.Value).Text.Trim();
+                    object number=SettingsStore.FieldValue(raw,field.FieldType);
+                    if(!bulk&&Gates.ContainsKey(key)&&(double)number<=0)throw new FormatException();
+                    field.SetValue(value,number);
+                }
+                if(key=="TrailDistance")value.LocalTrail=true;
+            }
+            if(!value.Valid()||value.LocalTrail&&value.TrailDistance<=0)throw new FormatException();
+            return value;
+        }
+        internal bool TryRead(out RiskSettings value)
+        {
+            try{value=Read();return true;}
+            catch(FormatException){}catch(OverflowException){}
+            value=null;return false;
+        }
+        internal void Update()
+        {
+            if(loading)return;
+            foreach(var gate in Gates)Inputs[gate.Key].IsEnabled=gate.Value.IsChecked==true;
+            RiskSettings value;
+            bool ok=TryRead(out value);
+            Preview.Foreground=ok?CopierTheme.Gold:CopierTheme.Crimson;
+            Preview.Text=ok?Lang.F("Leader 1 / 2 / 5 → Follower {0}",string.Join(" / ",new[]{1,2,5}.Select(n=>SizingPolicy.PlanEntry(n,value).Quantity))):
+                Lang.T("Check quantities and limits. Use a decimal point.");
+            if(Changed!=null)Changed();
+        }
+    }
+
+    internal class CopierDialog : Window
+    {
+        protected readonly Button CancelButton;
+        protected CopierDialog(string key,double height)
+        {
+            Title=Lang.T(key);Identify(this,key);Background=CopierTheme.Canvas;Foreground=CopierTheme.TextPrimary;
+            Width=Math.Min(730,SystemParameters.WorkArea.Width);Height=Math.Min(height,SystemParameters.WorkArea.Height);
+            MinWidth=Math.Min(540,Width);MinHeight=Math.Min(360,Height);
+            WindowStartupLocation=WindowStartupLocation.CenterOwner;ShowInTaskbar=false;
+            CopierTheme.Apply(this);
+            CancelButton=Button("Cancel",()=>Close());CancelButton.IsCancel=true;
+        }
+        protected void Layout(UIElement body,params UIElement[] actions)
+        {
+            var bar=Wrap(actions);bar.HorizontalAlignment=HorizontalAlignment.Right;
+            var pane=Fill(body,null,bar);pane.Margin=new Thickness(18);Content=pane;
+        }
+        protected void Accept(){DialogResult=true;}
+        protected static TabItem Page(string label,UIElement content)
+        {return new TabItem{Header=Lang.T(label),Content=Scroll(Card(content))};}
+    }
+    internal sealed class ConfirmationDialog : CopierDialog
+    {
+        internal readonly CheckBox IncludeLeader;
+        internal ConfirmationDialog(string text,string leader=null,bool danger=false,bool notice=false):base("Confirm",440)
+        {
+            var body=Stack(Heading("KINFX / Trade Copier"),Text(text));
+            IncludeLeader=Check("Include leader");IncludeLeader.Content=Lang.T("Include leader")+" · "+leader;
+            if(leader!=null)body.Children.Add(IncludeLeader);
+            if(notice)Layout(Scroll(body),Button("Close",()=>Close()));
+            else Layout(Scroll(body),CancelButton,Button(danger?"Flatten":"Confirm",Accept,!danger,danger));
+        }
+    }
+    internal sealed class AccountEditorDialog : CopierDialog
+    {
+        internal readonly SettingsForm Copy,Risk,General;
+        internal readonly TabControl Tabs=new TabControl();
+        internal RiskSettings Result;
+        internal string StateAction;
+        internal AccountEditorDialog(AccountRow row):base("Edit Account",700)
+        {
+            General=new SettingsForm(row.Settings,new[]{"Alias","Group"});
+            Copy=new SettingsForm(row.Settings,SettingsForm.CopyFields);
+            Risk=new SettingsForm(row.Settings,SettingsForm.RiskFields);
+            Tabs.Items.Add(Page("General",Stack(Heading("Account"),Text(row.Name),Text(row.CurrencyCode),General.Body)));
+            Tabs.Items.Add(Page("Copy",Stack(Copy.Body,Text(Lang.T("Market exits still follow when Mirror TP/SL is off."),CopierTheme.TextSecondary))));
+            Tabs.Items.Add(Page("Risk",Stack(Text(Lang.T("Amounts use the account currency. Consistency is advisory.")),Risk.Body)));
+            var reset=Button("Reset Baseline",()=>{StateAction="reset";Accept();});
+            var unlock=Button("Unlock",()=>{StateAction="unlock";Accept();});unlock.IsEnabled=row.Latch.Locked&&!row.FlattenPending;
+            Tabs.Items.Add(Page("State",Stack(Heading("Runtime State"),Text(row.RuntimeSummary),Wrap(reset,unlock))));
+            var error=Text("",CopierTheme.Crimson);
+            var save=Button("Save Changes",()=>{
+                RiskSettings general,copy,risk;
+                if(!General.TryRead(out general)||!Copy.TryRead(out copy)||!Risk.TryRead(out risk))
+                {error.Text=Lang.T("Check quantities and limits. Use a decimal point.");return;}
+                Result=copy.ApplyTo(risk);Result.Alias=general.Alias;Result.Group=general.Group;Accept();
+            },true);
+            Layout(Fill(Tabs,null,Stack(Copy.Preview,error)),CancelButton,save);
+        }
+    }
+    internal sealed class BulkApplyDialog : CopierDialog
+    {
+        internal readonly SettingsForm Form;
+        internal readonly TextBlock Summary=Text("");
+        internal readonly Button Apply;
+        internal RiskSettings[] Results;
+        internal BulkApplyDialog(AccountRow[] rows,AccountRow leader):base("Bulk Apply",760)
+        {
+            Form=new SettingsForm(new RiskSettings(),SettingsForm.BulkFields,true);
+            var copy=Button("Copy from Leader",()=>Form.Load(leader.Settings));copy.IsEnabled=leader!=null;
+            Apply=Button("Apply Changes",()=>{Results=Build(rows);Accept();},true);
+            Form.Changed=()=>{
+                RiskSettings value;
+                Apply.IsEnabled=Form.CheckedFields.Length>0&&Form.TryRead(out value);
+                int count=0;
+                if(Apply.IsEnabled)
+                {
+                    var next=Build(rows);
+                    count=rows.Where((r,i)=>Form.CheckedFields.Any(k=>{
+                        var f=typeof(RiskSettings).GetField(k);return !object.Equals(f.GetValue(next[i]),f.GetValue(r.Settings));
+                    })).Count();
+                }
+                Summary.Text=Lang.F("{0} accounts will change · 0 identities or risk histories overwritten",count);
+                Apply.IsEnabled=Apply.IsEnabled&&count>0;
+            };
+            Form.Update();
+            Layout(Fill(Scroll(Card(Form.Body)),Stack(Text(string.Join(", ",rows.Select(r=>r.DisplayName))),copy),
+                Stack(Form.Preview,Summary)),CancelButton,Apply);
+        }
+        internal RiskSettings[] Build(AccountRow[] rows)
+        {
+            var source=Form.Read();var keys=Form.CheckedFields;
+            return rows.Select(r=>BulkEdit.Patch(r.Settings,source,keys)).ToArray();
+        }
+    }
+    internal sealed class ReconciliationDialog : CopierDialog
+    {
+        internal bool Verified;
+        internal ReconciliationDialog(ReconciliationItem item):base("Reconcile",620)
+        {
+            var body=Stack(Heading("Lock / Reconciliation"));
+            Action<string,object> add=(key,value)=>body.Children.Add(Field(key,Text(Convert.ToString(value,CultureInfo.InvariantCulture))));
+            add("Request ID",item.RequestId);add("Account",item.AccountKey);add("Instrument",item.InstrumentKey);
+            add("Connection",Lang.T(item.Connected?"Connected":"Disconnected"));
+            add("Provider Position",item.Position);add("Copier Owned Qty",item.Owned);add("Working Orders",item.WorkingOrders);
+            add("In-Flight Provider Calls",item.ProviderCalls);add("Pending Callbacks",item.PendingCallbacks);
+            add("State",Lang.T(item.State.ToString()));add("Reason",Lang.Show(item.Reason));
+            body.Children.Add(Text(Lang.T("Check the provider first. Abandoning a request does not cancel orders or flatten positions."),CopierTheme.Amber));
+            var confirm=Button("Confirm Verified Flat",()=>{Verified=true;Accept();},true);
+            var abandon=Button("Abandon Flatten",()=>{Verified=false;Accept();},false,true);
+            abandon.IsEnabled=item.ProviderCalls==0&&item.PendingCallbacks==0;
+            confirm.IsEnabled=abandon.IsEnabled&&item.Connected&&item.Position==0&&item.WorkingOrders==0;
+            CancelButton.Content=Lang.T("Close");Layout(Scroll(Card(body)),CancelButton,abandon,confirm);
+        }
+    }
+    public sealed class DashboardView : Grid
+    {
+        internal static readonly Brush Bad=CopierTheme.Crimson,Warn=CopierTheme.Amber,Good=CopierTheme.Emerald,
+            Off=CopierTheme.Neutral,Muted=CopierTheme.TextMuted,Ink=CopierTheme.TextPrimary,Gold=CopierTheme.Gold;
+        internal readonly ObservableCollection<AccountRow> Rows=new ObservableCollection<AccountRow>();
+        readonly ListCollectionView monitor,accounts;
+        internal readonly DataGrid AccountGrid=Table(), LogGrid=Table();
+        internal readonly ListBox AccountList=new ListBox{SelectionMode=SelectionMode.Extended,DisplayMemberPath="DisplayName",Width=218,Height=320};
+        internal readonly TabControl Sections=new TabControl();
+        internal readonly ComboBox LeaderBox=Combo("Leader",new string[0],178),LanguageBox=Combo("Language",Lang.Names,148);
+        internal readonly TextBox InstrumentBox=Input("Instrument","",112),Search=Input("Search","",142),AccountSearch=Input("Search accounts","",202);
+        internal readonly CheckBox DryRunBox=Check("Dry Run"),DayDry=Check("Dry Run");
+        internal readonly TextBlock Feedback=Text("",Warn,12);
+        internal readonly TextBlock StatusText=Text(""),DryPill=Text(Lang.T("Dry Run"),Gold),Footer=Text("",Muted,14,true);
+        internal readonly TextBlock ActiveValue=Text("",Gold,23,true),PausedValue=Text("",Warn,23,true),
+            LotsValue=Text("",Ink,23,true),PnlValue=Text("",Ink,23,true),Selection=Text("",Muted);
+        internal readonly Button StartButton,PauseButton,StopButton,RefreshButton,IssuesButton,FlatSelected,FlatFollowers,RefollowButton,Picker,UseFront,ColumnsButton;
+        readonly Border drawer;
+        readonly StackPanel issueList=new StackPanel();
+        readonly List<Button> editButtons=new List<Button>();
+        internal SessionSnapshot Session=new SessionSnapshot();
+        internal bool StartPending;
+        internal AccountRow[] OfflineLocks=new AccountRow[0];
+        internal Action<string> Command;
+        internal Action<AccountRow,bool> PauseRow,FollowRow;
+        internal Action<AccountRow> RowSettings,FlatRow,UnlockRow;
+        internal Action<ReconciliationItem> Reconcile;
+        internal Action<AccountRow[],bool> EditRows;
+        internal Func<string,bool> LanguageChanging;
+        internal Action InstrumentPicked,ExportLog,ClearQueue;
+        internal Func<string[]> RecentRoots;
+        internal Action<HashSet<string>> ColumnsChanged;
+        internal Action<string,bool> AskChanged;
+        internal Action<NotifyPrefs.Settings> NotifyTest;
+        internal bool ShowCurrency=true;
+        readonly bool demo;
+        static DataGrid Table()
+        {
+            return new DataGrid{AutoGenerateColumns=false,IsReadOnly=true,CanUserAddRows=false,CanUserDeleteRows=false,
+                CanUserReorderColumns=false,CanUserResizeColumns=false,CanUserSortColumns=false,CanUserResizeRows=false,
+                HeadersVisibility=DataGridHeadersVisibility.Column,SelectionMode=DataGridSelectionMode.Extended,
+                SelectionUnit=DataGridSelectionUnit.FullRow,GridLinesVisibility=DataGridGridLinesVisibility.Horizontal,
+                HorizontalGridLinesBrush=CopierTheme.Border,Background=CopierTheme.Surface,RowBackground=CopierTheme.Surface,
+                RowHeight=38,ColumnHeaderHeight=34,BorderThickness=new Thickness(),EnableColumnVirtualization=false};
+        }
+        void Send(string c){if(demo)return;if(Command!=null)Command(c);}
+        Button ActionButton(string key,string cmd,bool primary=false,bool danger=false)
+        {return Button(key,()=>Send(cmd),primary,danger);}
+        Button EditButton(string key,Action action)
+        {var b=Button(key,()=>{if(!demo&&!Session.Attached)action();});editButtons.Add(b);return b;}
+        static Border Pill(TextBlock t)
+        {return new Border{Child=t,Background=CopierTheme.SurfaceRaised,CornerRadius=new CornerRadius(13),
+            Padding=new Thickness(12,1,12,1),VerticalAlignment=VerticalAlignment.Center,Margin=new Thickness(6,0,6,0)};}
+        internal DashboardView(bool demoMode)
+        {
+            demo=demoMode;Background=CopierTheme.Canvas;CopierTheme.Apply(this);
+            monitor=new ListCollectionView(Rows);accounts=new ListCollectionView(Rows);
+            Rows.CollectionChanged+=(s,e)=>{
+                issueKey=null;
+                if(e.NewItems!=null)foreach(AccountRow row in e.NewItems)
+                {
+                    row.ShowCurrency=ShowCurrency;
+                    row.FollowRequested+=(r,on)=>{if(!demo&&FollowRow!=null)FollowRow(r,on);UpdateCards();};
+                }
+            };
+            LanguageBox.SelectedIndex=Array.IndexOf(Lang.Codes,Lang.Current);
+            LanguageBox.SelectionChanged+=(s,e)=>{
+                int i=LanguageBox.SelectedIndex;
+                if(i>=0&&Lang.Codes[i]!=Lang.Current&&(LanguageChanging==null||!LanguageChanging(Lang.Codes[i])))
+                    LanguageBox.SelectedIndex=Array.IndexOf(Lang.Codes,Lang.Current);
+            };
+            var brand=Text("KINFX",Gold,19);brand.FontWeight=FontWeights.Bold;
+            var title=Text("  /  Trade Copier   ",Ink,16);
+            var status=Pill(StatusText);var dry=Pill(DryPill);
+            IssuesButton=Button("Issues",ToggleIssues);
+            var header=Fill(Wrap(brand,title,status,dry),null,null,null,Wrap(IssuesButton,LanguageBox));
+            StartButton=ActionButton("▶ Start Copying","start",true);
+            PauseButton=Button("⏸ Pause Entries",()=>Send(Session.CanResume?"resume":"pause"));
+            StopButton=ActionButton("■ Stop","stop");RefreshButton=ActionButton("↻ Refresh","refresh");
+            Picker=Button("Pick ▾",Pick);UseFront=Button("Use",()=>Choose((string)UseFront.Tag));
+            InstrumentBox.Text=ContractRoll.Front("MES",InstrumentCatalog.Now())??"MES";
+            InstrumentBox.TextChanged+=(s,e)=>RollHint();
+            DayDry.SetBinding(ToggleButton.IsCheckedProperty,new Binding("IsChecked"){Source=DryRunBox,Mode=BindingMode.TwoWay});
+            DryRunBox.Checked+=(s,e)=>UpdateCards();DryRunBox.Unchecked+=(s,e)=>UpdateCards();
+            var controls=Wrap(StartButton,PauseButton,StopButton,RefreshButton);
+            controls.VerticalAlignment=VerticalAlignment.Center;
+            var strip=Fill(Wrap(Wrap(Text(Lang.T("Leader")+"  ",Muted),LeaderBox),
+                Wrap(Text(Lang.T("Instrument")+"  ",Muted),InstrumentBox,Picker,UseFront),DryRunBox),null,null,null,controls);
+            ColumnsButton=Button("Columns ▾",OpenColumns);
+            FlatSelected=ActionButton("Flatten Selected","flattenSelected",false,true);
+            FlatFollowers=ActionButton("Flatten Followers","flattenManaged",false,true);
+            RefollowButton=ActionButton("Re-follow Closed","refollow");
+            Sections.Items.Add(new TabItem{Header=Lang.T("Monitor"),Content=MonitorPage()});
+            Sections.Items.Add(new TabItem{Header=Lang.T("Settings"),Content=SettingsPage()});
+            Sections.Items.Add(new TabItem{Header=Lang.T("Logs"),Content=LogsPage()});
+            var body=Fill(Sections,Stack(header,Card(strip,6)),Stack(Feedback,Fill(Selection,null,null,null,Footer)));
+            body.Margin=new Thickness(14,6,8,6);Children.Add(body);
+            drawer=Card(Fill(Scroll(issueList),Fill(Heading("Issues & Reconciliation"),null,null,null,Button("Close",ToggleIssues)),
+                ActionButton("Unlock All Eligible","unlockAll")),14);
+            drawer.Width=408;drawer.HorizontalAlignment=HorizontalAlignment.Right;
+            drawer.Margin=new Thickness(0,54,12,12);drawer.Visibility=Visibility.Collapsed;Children.Add(drawer);
+            PreviewKeyDown+=(s,e)=>{
+                if(e.Key==System.Windows.Input.Key.F&&(System.Windows.Input.Keyboard.Modifiers&System.Windows.Input.ModifierKeys.Control)!=0)
+                {Sections.SelectedIndex=0;Search.Focus();Search.SelectAll();e.Handled=true;}
+                if(e.Key==System.Windows.Input.Key.Escape)
+                {
+                    if(drawer.Visibility==Visibility.Visible)ToggleIssues();
+                    else if(Sections.SelectedIndex==0)Search.Clear();
+                    else if(Sections.SelectedIndex==2)LogSearch.Clear();
+                    else AccountSearch.Clear();
+                    e.Handled=true;
+                }
+            };
+            ShowNotify(NotifyPrefs.Defaults());RollHint();UpdateCards();
+        }
+        public DashboardView():this(false){}
+        void Pick()
+        {
+            var menu=Menu(Picker);
+            foreach(var entry in InstrumentCatalog.Build(RecentRoots==null?null:RecentRoots()))
+            {
+                if(entry.Header)Add(menu,Lang.T(entry.Description),null);
+                else Add(menu,entry.Front+"    "+Lang.T(entry.Description),()=>Choose(entry.Front));
+            }
+            menu.IsOpen=true;
+        }
+        void Choose(string text)
+        {if(Session.Attached||string.IsNullOrEmpty(text))return;InstrumentBox.Text=text;if(InstrumentPicked!=null)InstrumentPicked();}
+        void RollHint()
+        {
+            var root=InstrumentBox.Text.Trim().ToUpperInvariant().Split(' ')[0];
+            string contract=ContractRoll.Front(root,InstrumentCatalog.Now());
+            UseFront.Tag=contract;UseFront.Content=Lang.F("Use {0}",contract);
+            UseFront.Visibility=contract!=null&&contract!=InstrumentBox.Text.Trim()?Visibility.Visible:Visibility.Collapsed;
+        }
+        readonly ComboBox filter=Combo("Status",new[]{"All","Active","Paused","Locked","Target"}.Select(k=>Lang.T(k)),121);
+        readonly CheckBox group=Check("Group by Firm");
+        static bool Matches(string value,string search)
+        {return (value??"").IndexOf(search.Trim(),StringComparison.CurrentCultureIgnoreCase)>=0;}
+        static bool MatchRow(AccountRow r,string search){return Matches(r.Name+" "+r.DisplayName+" "+r.Group,search);}
+        bool FilterRow(object item)
+        {
+            var r=(AccountRow)item;if(!MatchRow(r,Search.Text))return false;
+            switch(filter.SelectedIndex)
+            {
+                case 1:return r.StateLabel=="Copying";
+                case 2:return r.Paused||r.SessionPaused&&r.Enabled;
+                case 3:return r.Latch.Locked;
+                case 4:return r.Latch.Reason=="Target hit"||r.Target>0&&r.Pnl>=r.Target;
+                default:return true;
+            }
+        }
+        internal bool IsVisibleRow(AccountRow row){return monitor.Contains(row);}
+        internal AccountRow[] Highlighted(){return AccountGrid.SelectedItems.Cast<AccountRow>().Where(IsVisibleRow).ToArray();}
+        internal AccountRow[] SelectedAccounts(){return AccountList.SelectedItems.Cast<AccountRow>().Where(r=>accounts.Contains(r)).ToArray();}
+        internal void RefreshAccountViews()
+        {
+            var selected=SelectedAccounts();var highlighted=Highlighted();
+            monitor.Refresh();accounts.Refresh();
+            foreach(var r in selected)if(accounts.Contains(r)&&!AccountList.SelectedItems.Contains(r))AccountList.SelectedItems.Add(r);
+            foreach(var r in highlighted)if(monitor.Contains(r)&&!AccountGrid.SelectedItems.Contains(r))AccountGrid.SelectedItems.Add(r);
+            issueKey=null;
+        }
+        internal void ResortLeaderFirst()
+        {
+            using(monitor.DeferRefresh())
+            {
+                monitor.SortDescriptions.Clear();
+                monitor.SortDescriptions.Add(new SortDescription("LeaderRank",ListSortDirection.Ascending));
+                monitor.SortDescriptions.Add(new SortDescription("Name",ListSortDirection.Ascending));
+            }
+        }
+        void TickAll(bool value)
+        {
+            if(demo)return;
+            foreach(var r in monitor.Cast<AccountRow>().Where(r=>r.CanTick).ToArray())r.Enabled=value;
+            UpdateCards();
+        }
+        UIElement MonitorPage()
+        {
+            var cards=new UniformGrid{Columns=4};
+            Action<string,TextBlock> metric=(key,number)=>{
+                var content=Stack(Text(Lang.T(key),CopierTheme.TextSecondary),number);
+                if(number==PausedValue)
+                {
+                    var b=Button(key,ToggleIssues);b.Content=content;b.Background=CopierTheme.Surface;
+                    b.HorizontalContentAlignment=HorizontalAlignment.Left;b.Padding=new Thickness(11,6,11,6);cards.Children.Add(b);
+                }
+                else cards.Children.Add(Card(content,8));
+            };
+            metric("Active / Selected",ActiveValue);metric("Paused / Locked",PausedValue);
+            metric("Unprotected Lots",LotsValue);metric("Follower P/L",PnlValue);
+            monitor.Filter=FilterRow;ResortLeaderFirst();AccountGrid.ItemsSource=monitor;
+            AccountGrid.SelectionChanged+=(s,e)=>Summary();
+            Search.TextChanged+=(s,e)=>monitor.Refresh();filter.SelectionChanged+=(s,e)=>monitor.Refresh();
+            group.Click+=(s,e)=>{
+                monitor.GroupDescriptions.Clear();
+                if(group.IsChecked==true)monitor.GroupDescriptions.Add(new PropertyGroupDescription("Firm"));
+            };
+            var groupHeader=CopierTheme.Node<TextBlock>();groupHeader.SetBinding(TextBlock.TextProperty,new Binding("Name"));
+            groupHeader.SetValue(TextBlock.ForegroundProperty,Gold);groupHeader.SetValue(FrameworkElement.MarginProperty,new Thickness(8,6,8,6));
+            AccountGrid.GroupStyle.Add(new GroupStyle{HeaderTemplate=new DataTemplate{VisualTree=groupHeader}});
+            BuildColumns();
+            var bar=Wrap(Text(Lang.T("Search")+"  ",Muted),Search,filter,Button("Tick All",()=>TickAll(true)),
+                Button("Untick All",()=>TickAll(false)),group,ColumnsButton);
+            var tools=Wrap(EditButton("Edit",()=>EditSelection(Highlighted(),false)),EditButton("Bulk Apply",()=>EditSelection(Highlighted(),true)),RefollowButton);
+            var danger=Wrap(FlatSelected,FlatFollowers);danger.Margin=new Thickness(14,0,0,0);
+            var bottom=Fill(tools,null,null,null,danger);
+            return Fill(AccountGrid,Stack(cards,bar),bottom);
+        }
+        void EditSelection(AccountRow[] rows,bool bulk)
+        {if(EditRows!=null)EditRows(rows,bulk);}
+        void Summary()
+        {
+            Selection.Text=Lang.F("{0} highlighted · {1} ticked",AccountGrid.SelectedItems.Count,Rows.Count(r=>r.Enabled&&r.Role!="Leader"));
+        }
+        static FrameworkElementFactory LabelCell(string path,bool number=false,string brush=null,string tip=null)
+        {
+            var cell=CopierTheme.Node<TextBlock>();cell.SetBinding(TextBlock.TextProperty,new Binding(path));
+            cell.SetValue(FrameworkElement.VerticalAlignmentProperty,VerticalAlignment.Center);
+            cell.SetValue(TextBlock.TextTrimmingProperty,TextTrimming.CharacterEllipsis);
+            if(number){cell.SetValue(TextBlock.FontFamilyProperty,CopierTheme.Mono);cell.SetValue(TextBlock.FontSizeProperty,14d);}
+            if(brush!=null)cell.SetBinding(TextBlock.ForegroundProperty,new Binding(brush));
+            cell.SetBinding(FrameworkElement.ToolTipProperty,new Binding(tip??path));return cell;
+        }
+        static DataGridTemplateColumn Column(DataGrid grid,string title,double width,FrameworkElementFactory node)
+        {
+            var c=new DataGridTemplateColumn{Header=Lang.T(title),CellTemplate=new DataTemplate{VisualTree=node},
+                Width=width==0?new DataGridLength(1,DataGridLengthUnitType.Star):new DataGridLength(width),MinWidth=width==0?118:width};
+            grid.Columns.Add(c);return c;
+        }
+        FrameworkElementFactory Toggle(string path,string key,string enabled)
+        {
+            var c=CopierTheme.Node<CheckBox>();
+            c.SetValue(FrameworkElement.HorizontalAlignmentProperty,HorizontalAlignment.Center);
+            c.SetValue(FrameworkElement.VerticalAlignmentProperty,VerticalAlignment.Center);
+            c.SetValue(Control.PaddingProperty,new Thickness(0));
+            c.SetValue(FrameworkElement.ToolTipProperty,Lang.T(key));
+            c.SetValue(System.Windows.Automation.AutomationProperties.NameProperty,Lang.T(key));
+            c.SetBinding(ToggleButton.IsCheckedProperty,new Binding(path){Mode=BindingMode.TwoWay,UpdateSourceTrigger=UpdateSourceTrigger.PropertyChanged});
+            c.SetBinding(UIElement.IsEnabledProperty,new Binding(enabled));return c;
+        }
+        readonly Dictionary<string,DataGridColumn> extra=new Dictionary<string,DataGridColumn>();
+        void BuildColumns()
+        {
+            Column(AccountGrid,"On",48,Toggle("Enabled","Follow","CanTick"));
+            Column(AccountGrid,"Account",0,LabelCell("DisplayName",false,null,"Name"));
+            var stack=CopierTheme.Node<StackPanel>();stack.SetValue(StackPanel.OrientationProperty,Orientation.Horizontal);
+            var dot=CopierTheme.Node<TextBlock>(stack);dot.SetValue(TextBlock.TextProperty,"● ");
+            dot.SetBinding(TextBlock.ForegroundProperty,new Binding("ConnLight"));dot.SetBinding(FrameworkElement.ToolTipProperty,new Binding("ConnectionShown"));
+            dot.SetValue(FrameworkElement.VerticalAlignmentProperty,VerticalAlignment.Center);
+            var badge=CopierTheme.Node<Border>(stack);badge.SetValue(Border.BackgroundProperty,CopierTheme.Hover);
+            badge.SetValue(Border.CornerRadiusProperty,new CornerRadius(9));badge.SetValue(Border.PaddingProperty,new Thickness(6,2,6,2));
+            badge.SetValue(FrameworkElement.VerticalAlignmentProperty,VerticalAlignment.Center);
+            badge.AppendChild(LabelCell("StateText",false,"StateInk","StateDetail"));
+            Column(AccountGrid,"State",126,stack);
+            Column(AccountGrid,"Qty",58,LabelCell("SignedQty",true));
+            Column(AccountGrid,"Size",133,LabelCell("SizeText",true));
+            Column(AccountGrid,"P/L",112,LabelCell("PnlText",true,"PnlInk"));
+            Column(AccountGrid,"TP/SL",78,Toggle("CopyAtm","Mirror TP/SL","CanEdit"));
+            var actions=CopierTheme.Node<StackPanel>();actions.SetValue(StackPanel.OrientationProperty,Orientation.Horizontal);
+            Action<string,string,Action<AccountRow>> add=(key,enabled,action)=>{
+                var b=CopierTheme.Node<Button>(actions);
+                if(key=="Pause")b.SetBinding(ContentControl.ContentProperty,new Binding("PauseLabel"));
+                else b.SetValue(ContentControl.ContentProperty,Lang.T(key));
+                b.SetValue(FrameworkElement.MinHeightProperty,32d);b.SetValue(Control.PaddingProperty,new Thickness(6,1,6,1));
+                b.SetValue(FrameworkElement.MarginProperty,new Thickness(0,2,4,2));
+                if(key=="Flat")b.SetValue(Control.ForegroundProperty,Bad);
+                b.SetBinding(UIElement.IsEnabledProperty,new Binding(enabled));
+                b.AddHandler(ButtonBase.ClickEvent,new RoutedEventHandler((s,e)=>{if(!demo)action((AccountRow)((Button)s).DataContext);}));
+            };
+            add("Pause","CanPause",r=>{if(PauseRow!=null)PauseRow(r,!r.Paused);});
+            add("Flat","CanFlat",r=>{if(FlatRow!=null)FlatRow(r);});
+            add("Edit","CanEdit",r=>{if(RowSettings!=null)RowSettings(r);});
+            Column(AccountGrid,"Actions",210,actions);
+            Action<string,string,double> opt=(key,path,width)=>extra[key]=Column(AccountGrid,key,width,LabelCell(path));
+            opt("Full Acct","Name",205);opt("Group","Group",134);opt("Ratio","RatioText",84);opt("Fixed Qty","FixedQty",108);
+            opt("Max","MaxText",84);opt("Cap","CapText",98);opt("Tgt","TargetText",94);opt("DLL","LossText",120);
+            extra["Flat@Lim"]=Column(AccountGrid,"Flat@Lim",118,Toggle("FlatOnLimit","Flat on Limit","CanEdit"));
+            extra["Re-follow"]=Column(AccountGrid,"Re-follow",124,Toggle("AutoRefollow","Auto Re-follow","CanEdit"));
+            extra["Drift"]=Column(AccountGrid,"Drift",112,LabelCell("ConsistencyBadgeShown",true,"ConsistencyInk","ConsistencyTip"));
+            extra["Bal"]=Column(AccountGrid,"Bal",137,LabelCell("BalanceText",true,null,"BalanceDetail"));
+            opt("Conn","ConnectionShown",146);opt("Preset","Preset",226);ApplyColumns(new HashSet<string>());
+        }
+        internal void ApplyColumns(HashSet<string> visible)
+        {foreach(var p in extra)p.Value.Visibility=visible.Contains(p.Key)?Visibility.Visible:Visibility.Collapsed;}
+        void SaveColumns()
+        {
+            if(ColumnsChanged!=null)ColumnsChanged(new HashSet<string>(extra.Where(p=>p.Value.Visibility==Visibility.Visible).Select(p=>p.Key)));
+        }
+        void OpenColumns()
+        {
+            var menu=Menu(ColumnsButton);
+            foreach(var p in extra)Add(menu,(p.Value.Visibility==Visibility.Visible?"✓  ":"    ")+Lang.T(p.Key),()=>{
+                p.Value.Visibility=p.Value.Visibility==Visibility.Visible?Visibility.Collapsed:Visibility.Visible;SaveColumns();
+            });
+            menu.IsOpen=true;
+        }
+        internal readonly ListBox Categories=new ListBox{Width=196,Margin=new Thickness(0,6,8,0)};
+        readonly ContentControl categoryBody=new ContentControl{HorizontalContentAlignment=HorizontalAlignment.Stretch,VerticalContentAlignment=VerticalAlignment.Top};
+        readonly TextBlock details=Text(""),presetNotes=Text(""),presetChanges=Text("",Gold),presetScope=Text("",Muted);
+        internal readonly SettingsForm DefaultsForm=new SettingsForm(new RiskSettings(),SettingsForm.CopyFields);
+        internal readonly ComboBox FirmBox=Combo("Firm",PresetCatalog.All.Select(p=>p.Firm).Distinct(),250),
+            PlanBox=Combo("Plan",new string[0],270),SizeBox=Combo("Size",new string[0]),Boundary=Combo("Boundary Action",new[]{Lang.T("Pause new entries"),Lang.T("Notify only")},230);
+        internal readonly TextBox ZoneBox=Input("Windows Timezone ID","Central Standard Time",270),HourBox=Input("Reset Hour (0–23)","17",80),
+            DriftBox=Input("Drift warning ticks","1",80),EmailBox=Input("To","",272),CooldownBox=Input("Cooldown seconds","600",110);
+        internal readonly CheckBox OptionalLoss=Check("Apply optional soft DLL"),Sound=Check("Play sound alerts"),
+            Email=Check("Enable Email Alerts"),CurrencyBox=Check("Show currency symbol",true);
+        internal readonly TextBlock FolderNote=Text("",Muted),NotifyStatus=Text(""),SaveStatus=Text("",Gold);
+        internal readonly StackPanel EmailPanel=new StackPanel();
+        readonly Dictionary<string,CheckBox> events=new Dictionary<string,CheckBox>(),asks=new Dictionary<string,CheckBox>();
+        internal CheckBox AskBox(string kind){return asks[kind];}
+        static string PlanName(Preset preset){return preset.Plan=="Combine 標準"?Lang.T("Combine Standard"):preset.Plan;}
+        internal Preset SelectedPreset
+        {get{return PresetCatalog.All.FirstOrDefault(p=>p.Firm==(string)FirmBox.SelectedItem&&PlanName(p)==(string)PlanBox.SelectedItem&&p.Size==(string)SizeBox.SelectedItem);}}
+        void PresetPreview()
+        {
+            var preset=SelectedPreset;if(preset==null)return;
+            string loss=preset.RawLoss.Replace("無",Lang.T("Off")).Replace("可選",Lang.T("Optional")).Replace("Pause",Lang.T("Pause"));
+            var selected=SelectedAccounts();
+            presetScope.Text=Lang.F("Selected accounts ({0})",selected.Length)+"  "+string.Join(", ",selected.Select(r=>r.DisplayName));
+            presetNotes.Text=Lang.F("Data {0} · Verify current firm rules. The evaluation target is not a daily target.",
+                preset.Firm=="Take Profit Trader"?"2026-08-31":"2026-10-02")+"\n"+
+                Lang.F("Target {0} · Drawdown {1} · DLL {2} · Mini cap {3}",preset.RawTarget,preset.RawDrawdown,loss,preset.RawContracts);
+            presetChanges.Text=string.Join("\n",selected.Select(r=>{
+                var next=preset.Apply(r.Settings,InstrumentBox.Text.Trim().Split(' ')[0].ToUpperInvariant(),OptionalLoss.IsChecked==true);
+                return r.DisplayName+" · "+Lang.F("Max {0} → {1} · DLL {2} → {3} · Distance {4} · Consistency {5}% · Local trail off",
+                    r.MaxContracts,next.MaxContracts,r.Loss,next.Loss,next.TrailDistance,next.Consistency);
+            }));
+        }
+        void Details()
+        {
+            var rows=SelectedAccounts();
+            if(rows.Length==0)details.Text=Lang.T("Select accounts first.");
+            else if(rows.Length>1)details.Text=Lang.F("Selected accounts ({0})",rows.Length)+"\n"+string.Join(", ",rows.Select(r=>r.DisplayName));
+            else
+            {
+                var r=rows[0];
+                details.Text=r.Name+" · "+r.CurrencyCode+"\n\n"+Lang.T("Copy Settings")+"\n"+r.SizeText+" · "+r.CapText+
+                    " · "+Lang.T("Mirror TP/SL")+" "+Lang.T(r.CopyAtm?"On":"Off")+"\n"+Lang.T("Auto Re-follow")+" "+Lang.T(r.AutoRefollow?"On":"Off")+
+                    "\n\n"+Lang.T("Risk Limits")+"\n"+Lang.T("Daily Target")+" "+r.TargetText+" · "+Lang.T("Daily Loss")+" "+r.LossText+
+                    "\n"+Lang.T("Equity Floor")+" "+r.Settings.Floor+" · "+r.ConsistencyAdvice+"\n\n"+Lang.T("Runtime State")+"\n"+r.RuntimeSummary;
+            }
+            PresetPreview();
+        }
+        UIElement SettingsPage()
+        {
+            accounts.Filter=o=>MatchRow((AccountRow)o,AccountSearch.Text);
+            AccountSearch.TextChanged+=(s,e)=>accounts.Refresh();
+            AccountList.ItemsSource=accounts;AccountList.SelectionChanged+=(s,e)=>Details();
+            var left=Stack(Text(Lang.T("Search accounts"),Muted),AccountSearch,AccountList);left.Margin=new Thickness(0,0,14,0);
+            var actions=Wrap(EditButton("Edit Account",()=>EditSelection(SelectedAccounts(),false)),
+                EditButton("Bulk Apply...",()=>EditSelection(SelectedAccounts(),true)),Button("Apply Preset",()=>Categories.SelectedIndex=2),
+                EditButton("Reset Baseline",()=>Send("resetOne")),Button("Reconcile / Unlock",()=>{
+                    var rows=SelectedAccounts();
+                    if(demo||rows.Length!=1){ToggleIssues();return;}
+                    var item=Session.Reconciliation.FirstOrDefault(i=>i.AccountKey==rows[0].Name);
+                    if(item!=null&&Reconcile!=null)Reconcile(item);
+                    else if(rows[0].Latch.Locked&&UnlockRow!=null)UnlockRow(rows[0]);
+                    else ToggleIssues();
+                }));
+            var accountPage=Fill(Stack(Heading("Selected Account"),details,actions),null,null,left);
+            var defaultsPage=Stack(Heading("Copy Defaults"),DefaultsForm.Body,DefaultsForm.Preview,
+                Text(Lang.T("Market exits still follow when Mirror TP/SL is off."),Muted),
+                Wrap(EditButton("Save Defaults",()=>Send("defaults")),EditButton("Apply Defaults to Selected Followers",()=>Send("applyDefaults"))));
+            Action setSizes=()=>{
+                SizeBox.ItemsSource=PresetCatalog.All.Where(p=>p.Firm==(string)FirmBox.SelectedItem&&PlanName(p)==(string)PlanBox.SelectedItem).Select(p=>p.Size);
+                SizeBox.SelectedIndex=0;PresetPreview();
+            };
+            Action setPlans=()=>{
+                PlanBox.ItemsSource=PresetCatalog.All.Where(p=>p.Firm==(string)FirmBox.SelectedItem).Select(PlanName).Distinct();
+                PlanBox.SelectedIndex=0;setSizes();
+            };
+            FirmBox.SelectionChanged+=(s,e)=>setPlans();PlanBox.SelectionChanged+=(s,e)=>setSizes();
+            SizeBox.SelectionChanged+=(s,e)=>PresetPreview();OptionalLoss.Click+=(s,e)=>PresetPreview();
+            InstrumentBox.TextChanged+=(s,e)=>PresetPreview();setPlans();
+            var presets=Stack(Heading("Risk & Presets"),presetScope,Field("Firm",FirmBox),Field("Plan",PlanBox),Field("Size",SizeBox),
+                presetNotes,OptionalLoss,presetChanges,Wrap(EditButton("Apply to Selected Accounts",()=>Send("preset")),ActionButton("Save All Settings","save")));
+            var day=Stack(Heading("Session & Trading Day"),DayDry);
+            var labels=new[]{"Confirm before Start","Confirm before Resume","Confirm before Flat (row)","Confirm before Flatten Scope"};
+            for(int i=0;i<ConfirmPrefs.Kinds.Length;i++)
+            {
+                string k=ConfirmPrefs.Kinds[i];var cb=Check(labels[i],true);asks[k]=cb;day.Children.Add(cb);
+                cb.Click+=(s,e)=>{if(!demo&&AskChanged!=null)AskChanged(k,cb.IsChecked==true);};
+            }
+            day.Children.Add(Heading("Trading-day boundary"));day.Children.Add(Field("Windows Timezone ID",ZoneBox));
+            day.Children.Add(Field("Reset Hour (0–23)",HourBox));day.Children.Add(Field("Boundary Action",Boundary));
+            day.Children.Add(Wrap(EditButton("Save Day Settings",()=>Send("day")),EditButton("Reset Baselines (when flat)",()=>Send("resetAll"))));
+            EmailPanel.Children.Add(Field("To",EmailBox));
+            var kinds=Wrap();
+            foreach(string k in NotifyPrefs.Kinds){var cb=Check(NotifyPrefs.Label(k));events[k]=cb;kinds.Children.Add(cb);}
+            EmailPanel.Children.Add(kinds);EmailPanel.Children.Add(Field("Cooldown seconds",CooldownBox));
+            EmailPanel.Children.Add(Text(Lang.T("Set up the default email service in NinjaTrader → Tools → Options → General → Share services."),Muted));
+            EmailPanel.Children.Add(Wrap(Button("Send Test",()=>{if(!demo&&NotifyTest!=null)NotifyTest(ReadNotify());})));
+            Email.Checked+=(s,e)=>EmailPanel.Visibility=Visibility.Visible;
+            Email.Unchecked+=(s,e)=>EmailPanel.Visibility=Visibility.Collapsed;
+            var alerts=Stack(Heading("Alerts & Display"),Sound,Email,EmailPanel,NotifyStatus,Heading("Display"),
+                Field("Drift warning ticks",DriftBox),CurrencyBox,Wrap(ActionButton("Save","alerts",true),
+                Button("Reset Columns to Default",()=>{ApplyColumns(new HashSet<string>());SaveColumns();})),Heading("Settings folder"),FolderNote);
+            var pages=new UIElement[]{accountPage,defaultsPage,presets,day,alerts}.Select(page=>Card(page,16)).ToArray();
+            foreach(string name in new[]{"Accounts","Copy Defaults","Risk & Presets","Session & Trading Day","Alerts & Display"})
+            {
+                var label=Text(Lang.T(name));label.MaxWidth=169;Categories.Items.Add(Identify(label,name));
+            }
+            var pane=Scroll(categoryBody);
+            Categories.SelectionChanged+=(s,e)=>{
+                if(Categories.SelectedIndex<0)return;
+                categoryBody.Content=pages[Categories.SelectedIndex];pane.ScrollToTop();Details();
+            };
+            Categories.SelectedIndex=0;
+            return Fill(Fill(pane,null,SaveStatus),null,null,Categories);
+        }
+        internal void ShowNotify(NotifyPrefs.Settings prefs)
+        {
+            Email.IsChecked=prefs.EmailEnabled;Sound.IsChecked=prefs.SoundEnabled;EmailBox.Text=prefs.To;
+            EmailPanel.Visibility=prefs.EmailEnabled?Visibility.Visible:Visibility.Collapsed;
+            CooldownBox.Text=prefs.CooldownSeconds.ToString(CultureInfo.InvariantCulture);
+            foreach(var pair in events)pair.Value.IsChecked=prefs.On.Contains(pair.Key);
+        }
+        internal NotifyPrefs.Settings ReadNotify()
+        {
+            int seconds;
+            if(!int.TryParse(CooldownBox.Text,NumberStyles.None,CultureInfo.InvariantCulture,out seconds)||seconds>86400)return null;
+            var value=new NotifyPrefs.Settings{To=EmailBox.Text.Trim(),SoundEnabled=Sound.IsChecked==true,EmailEnabled=Email.IsChecked==true,CooldownSeconds=seconds};
+            foreach(var p in events)if(p.Value.IsChecked==true)value.On.Add(p.Key);
+            return value;
+        }
+        internal bool ValidDay()
+        {
+            int h;if(!int.TryParse(HourBox.Text,out h)||h<0||h>23)return false;
+            try{TimeZoneInfo.FindSystemTimeZoneById(ZoneBox.Text.Trim());return true;}catch{return false;}
+        }
         internal bool TryCommitSettings()
         {
-            var inputs=Inputs(AccountGrid).Concat(Inputs(RiskGrid)).ToArray();
-            foreach(var input in inputs){var binding=input.GetBindingExpression(TextBox.TextProperty);if(binding!=null)binding.UpdateSource();}
-            return !inputs.Any(Validation.GetHasError)&&!Rows.Any(r=>r.HasDraftError)&&AccountGrid.CommitEdit(DataGridEditingUnit.Cell,true)&&AccountGrid.CommitEdit(DataGridEditingUnit.Row,true)&&RiskGrid.CommitEdit(DataGridEditingUnit.Cell,true)&&RiskGrid.CommitEdit(DataGridEditingUnit.Row,true)&&Rows.All(r=>r.Settings.Valid());
+            RiskSettings defaults;int ticks;var prefs=ReadNotify();
+            return Rows.All(r=>!r.HasDraftError&&r.Settings.Valid())&&DefaultsForm.TryRead(out defaults)&&ValidDay()&&
+                DisplayPrefs.TryParseTicks(DriftBox.Text,out ticks)&&prefs!=null&&(!prefs.EmailEnabled||prefs.Enabled);
         }
-        // Bulk settings: Tgt / DLL / ATM only, highlighted follower rows only. Returns null on success or a refusal reason.
-        // Validates first and mutates nothing on refusal. Never touches Ratio, the follow tick, the latch or any engine path.
-        public string BulkApply(string field,string text)
+        internal void SetAvgWarnTicks(int value){DriftBox.Text=value.ToString(CultureInfo.InvariantCulture);}
+
+        internal readonly TextBox LogBox=Input("Plain text","",double.NaN),LogSearch=Input("Search log","",141);
+        internal readonly ComboBox LevelBox=Combo("Level",new[]{"All"}.Concat(LogClassifier.Levels).Select(x=>Lang.T(x)),100),
+            LogAccount=Combo("Account",new[]{Lang.T("All")},136);
+        internal readonly CheckBox Plain=Check("Plain text"),AutoScroll=Check("Auto-scroll",true);
+        readonly ObservableCollection<LogLine> history=new ObservableCollection<LogLine>();
+        ListCollectionView logView;
+        internal IEnumerable<LogLine> FilteredLog {get{return logView.Cast<LogLine>();}}
+        internal static string PrintLine(LogLine l)
+        {return l.Time.ToString("HH:mm:ss",CultureInfo.InvariantCulture)+"  "+l.LevelText+"  "+l.MessageText;}
+        UIElement LogsPage()
         {
-            if(!editable)return "Locked while attached";
-            var targets=SelectedRows().Where(r=>r.CanFollow).ToArray();
-            if(targets.Length==0)return "Highlight at least one follower account first";
-            double amount=0;bool atm=false;int max=0;string t0=(text??"").Trim();
-            if(field=="Ratio"){if(!(t0.Length>0&&double.TryParse(t0,NumberStyles.AllowDecimalPoint,CultureInfo.InvariantCulture,out amount)&&RiskPolicy.Finite(amount)&&amount>0))return "Ratio must be a plain positive number like 1 or 0.5: no commas, signs or text";}
-            else if(field=="Max"){if(!(t0.Length>0&&int.TryParse(t0,NumberStyles.None,CultureInfo.InvariantCulture,out max)&&max>=1))return "Max must be a whole number >= 1";}
-            else if(field=="Tgt"||field=="DLL"){if(!BulkEdit.TryParseAmount(text,out amount))return "Enter a plain amount like 1000 (0 = off); no commas, signs or text";}
-            else if(field=="ATM"||field=="LimitFlat"){if(text=="on")atm=true;else if(text=="off")atm=false;else return "ATM value must be on or off";}
-            else return "Unknown bulk field";
-            foreach(var r in targets)
+            LogBox.IsReadOnly=true;LogBox.TextWrapping=TextWrapping.Wrap;LogBox.VerticalScrollBarVisibility=ScrollBarVisibility.Auto;
+            LogBox.FontFamily=CopierTheme.Mono;LogBox.VerticalContentAlignment=VerticalAlignment.Top;LogBox.Visibility=Visibility.Collapsed;
+            LogGrid.ItemsSource=logView=new ListCollectionView(history);
+            logView.Filter=o=>{
+                var l=(LogLine)o;
+                return (LevelBox.SelectedIndex<=0||l.Level==LogClassifier.Levels[LevelBox.SelectedIndex-1])&&
+                    (LogAccount.SelectedIndex<=0||l.Account==(string)LogAccount.SelectedItem)&&Matches(l.Text+" "+l.MessageText+" "+l.Account,LogSearch.Text);
+            };
+            var time=LabelCell("Time",true);time.SetBinding(TextBlock.TextProperty,new Binding("Time"){StringFormat="HH:mm:ss"});
+            Column(LogGrid,"Time",92,time);Column(LogGrid,"Level",100,LabelCell("LevelText"));Column(LogGrid,"Account",155,LabelCell("Account"));
+            Column(LogGrid,"Category",122,LabelCell("CategoryText"));Column(LogGrid,"Message",0,LabelCell("MessageText"));
+            var style=new Style(typeof(DataGridRow),(Style)Resources[typeof(DataGridRow)]);
+            foreach(var level in LogClassifier.Levels)
             {
-                if(field=="Ratio")r.Ratio=amount;else if(field=="Max")r.MaxContracts=max;else if(field=="Tgt")r.Target=amount;else if(field=="DLL")r.Loss=amount;else if(field=="LimitFlat")r.FlatOnLimit=atm;else r.CopyAtm=atm;
-                r.Changed();
+                var trigger=new DataTrigger{Binding=new Binding("Level"),Value=level};
+                trigger.Setters.Add(new Setter(Control.ForegroundProperty,level=="Error"||level=="Lock"?Bad:level=="Warn"?Warn:level=="Order"?Good:Ink));
+                style.Triggers.Add(trigger);
             }
-            UpdateCards();return null;
+            LogGrid.RowStyle=style;
+            LevelBox.SelectionChanged+=(s,e)=>RefreshLog();LogAccount.SelectionChanged+=(s,e)=>RefreshLog();LogSearch.TextChanged+=(s,e)=>RefreshLog();
+            Plain.Click+=(s,e)=>RefreshLog();AutoScroll.Click+=(s,e)=>RefreshLog();
+            var toolbar=Wrap(LevelBox,LogAccount,Text(Lang.T("Search")+"  ",Muted),LogSearch,AutoScroll,Plain,
+                Button("Copy Selected",()=>{
+                    var text=Plain.IsChecked==true?LogBox.SelectedText:string.Join(Environment.NewLine,LogGrid.SelectedItems.Cast<LogLine>().Select(PrintLine));
+                    if(text.Length>0)try{Clipboard.SetText(text);}catch(System.Runtime.InteropServices.ExternalException){LogBox.SelectAll();}
+                }),Button("Export (Masked)",()=>{if(!demo&&ExportLog!=null)ExportLog();}),
+                Button("Clear Log",()=>{history.Clear();if(ClearQueue!=null)ClearQueue();RefreshLog();}));
+            var body=new Grid();body.Children.Add(LogGrid);body.Children.Add(LogBox);
+            return Fill(body,toolbar);
         }
-        // Apply only the three labelled fields to the highlighted accounts.
-        public string BulkFromLeader()
+        internal void RefreshLog()
         {
-            if(!editable)return "Locked while attached";
-            var leader=Rows.FirstOrDefault(r=>r.Role=="Leader");
-            if(leader==null)return "No leader row to copy from";
-            var picked=SelectedRows().Where(r=>r.CanFollow).ToArray();
-            var targets=picked;
-            if(targets.Length==0)return "No follower accounts to update";
-            double tgt=leader.Target,dll=leader.Loss;
-            if(!RiskPolicy.Finite(tgt)||!RiskPolicy.Finite(dll)||tgt<0||dll<0)return "Leader Tgt / DLL are not valid amounts";
-            foreach(var r in targets){r.Settings=BulkEdit.Patch(r.Settings,leader.Settings,new[]{"Target","Loss","CopyAtm"});r.Changed();}
-            UpdateCards();return null;
+            logView.Refresh();bool plain=Plain.IsChecked==true;
+            LogGrid.Visibility=plain?Visibility.Collapsed:Visibility.Visible;LogBox.Visibility=plain?Visibility.Visible:Visibility.Collapsed;
+            if(plain)LogBox.Text=string.Join(Environment.NewLine,FilteredLog.Select(PrintLine));
+            if(AutoScroll.IsChecked==true&&logView.Count>0)
+            {
+                if(plain)LogBox.ScrollToEnd();else LogGrid.ScrollIntoView(logView.GetItemAt(logView.Count-1));
+            }
         }
-        public void ClearLog(){LogBox.Text="";logRows.Clear();LogUnseen=0;UpdateLogTabHeader();}
-        public bool BulkBarPresent{get{return bulkBar!=null&&RiskGrid.Parent!=null;}}
-        internal Action<string> BulkNotice;
-        void BulkLeaderClick(){var reason=BulkFromLeader();var n=BulkNotice;if(n!=null)n(reason==null?"Copied leader Tgt / DLL / ATM to followers (one-time); Ratio and ticks unchanged. Edit any row to fine-tune.":"From Leader refused: "+reason);}
-        void BulkClick(string field,string text){var reason=BulkApply(field,text);var n=BulkNotice;if(n!=null)n(reason==null?"Bulk "+field+" applied to highlighted followers; follow ticks unchanged.":"Bulk "+field+" refused: "+reason);}
-        public void SetSelectedPause(bool paused){foreach(var r in SelectedRows().Where(r=>r.CanFollow)){if(!demo&&PauseRow!=null)PauseRow(r,paused);else{r.Paused=paused;r.Changed();}}UpdateCards();}
-        internal bool IsVisibleRow(AccountRow r){return view.Contains(r);}
-        public AccountRow[] SelectedRows(){return (Sections.SelectedIndex==1?RiskGrid:AccountGrid).SelectedItems.Cast<AccountRow>().ToArray();}
-        public void UpdateCards(){if(summary==null)return;int ticked=Rows.Count(r=>r.Enabled&&r.Role!="Leader");FollowCountText.Text=Lang.F("→  {0} followers  ",ticked);var ccy=Rows.Select(r=>r.Currency).Where(s=>!string.IsNullOrEmpty(s)).Distinct().ToArray();summary.Text=Lang.F("{0} TICKED  /  {1} ACCTS     ·     P/L  {2}",ticked,Rows.Count,ccy.Length<=1?MonitorSummary.Money(Rows.Where(r=>r.Role!="Leader").Sum(r=>RiskPolicy.Finite(r.Pnl)?r.Pnl:0),ccy.FirstOrDefault()):Lang.T("Mixed CCY"));selection.Text=Lang.F("{0} sel / {1} rows",SelectedRows().Length,VisibleCount);if(adviceLine!=null)adviceLine.Text=AdviceText;if(lockedLine!=null)lockedLine.Text=LockedText;UpdateHeaderState();UpdateMonitor();}
-        internal bool TrySetSessionState(bool attached,string status,int callbackSession,int currentSession,bool currentAttached){if(callbackSession!=currentSession||attached!=currentAttached)return false;SetSessionState(attached,status);return true;}
-        // Last session state shown (true = attached to a copy session). Read by the header badge (WP1).
-        internal bool SessionAttached{get;private set;}
-        internal void SetSessionState(bool attached,string status){if(Session!=null&&Session.Attached!=attached)Session=null;SessionAttached=attached;if(!attached)foreach(var row in Rows)row.InvalidateSessionActivity();SessionText.Text=Lang.Show(status);StatusText.Text=Lang.Show(status);SessionText.ToolTip=Lang.Show(status);Editable(!attached);UpdateCards();}
-        internal void Editable(bool canEdit){editable=canEdit;managedFlat.IsEnabled=!canEdit&&!demo;batchButton.IsEnabled=canEdit&&!demo;LeaderBox.IsEnabled=canEdit;InstrumentBox.IsEnabled=canEdit;AccountGrid.IsReadOnly=!canEdit;RiskGrid.IsReadOnly=!canEdit;foreach(var b in editButtons)b.IsEnabled=canEdit;
-            pauseButton.IsEnabled=stopButton.IsEnabled=!canEdit&&!demo;
-            if(DryRunBox!=null)DryRunBox.IsEnabled=canEdit&&!demo;
-            StartButton.IsEnabled=canEdit&&!demo;EditableHeader(canEdit);EditableMonitor(canEdit);EditableSettings(canEdit);EditableLogs(canEdit);}
+        internal void AddLog(LogLine line)
+        {
+            history.Add(line);if(history.Count>2000)history.RemoveAt(0);
+            if(!string.IsNullOrEmpty(line.Account)&&!LogAccount.Items.Contains(line.Account))
+            {
+                var keep=LogAccount.SelectedItem;
+                LogAccount.ItemsSource=LogAccount.Items.Cast<string>().Concat(new[]{line.Account}).ToArray();LogAccount.SelectedItem=keep;
+            }
+            if(Plain.IsChecked==true)RefreshLog();
+            else if(AutoScroll.IsChecked==true&&logView.Contains(line))LogGrid.ScrollIntoView(line);
+        }
+        internal void RebuildLog(IEnumerable<LogLine> lines)
+        {history.Clear();foreach(var line in lines)AddLog(line);RefreshLog();}
+        internal bool IssuesOpen {get{return drawer.Visibility==Visibility.Visible;}}
+        internal void ToggleIssues()
+        {drawer.Visibility=IssuesOpen?Visibility.Collapsed:Visibility.Visible;UpdateCards();}
+        string issueKey;
+        void UpdateIssues()
+        {
+            var cards=new List<Tuple<AccountRow,ReconciliationItem,string>>();
+            foreach(var item in Session.Reconciliation)
+                cards.Add(Tuple.Create(Rows.FirstOrDefault(r=>r.Name==item.AccountKey),item,
+                    Lang.T(item.State.ToString())+" · "+Lang.Show(item.Reason)+"\n"+Lang.T("Provider Position")+" "+item.Position+
+                    " · "+Lang.T("Working Orders")+" "+item.WorkingOrders+" · "+Lang.T("Pending Callbacks")+" "+item.PendingCallbacks));
+            foreach(var r in Rows.Concat(OfflineLocks))
+            {
+                var f=Session.Followers.FirstOrDefault(t=>t.Name==r.Name);
+                var messages=new List<string>();
+                if(r.Latch.Locked)messages.Add(Lang.T("Locked")+" · "+r.ConnectionShown+" · "+Lang.Show(r.Latch.Reason));
+                else if(f!=null&&!string.IsNullOrEmpty(f.Reason))messages.Add(Lang.Show(f.Reason));
+                if(f!=null&&f.Unprotected>0)messages.Add(Lang.T("Unprotected Lots")+" "+f.Unprotected);
+                if(r.Paused||r.SessionPaused&&r.Enabled)messages.Add(Lang.T("Paused"));
+                if(r.Advice.Length>0)messages.Add(r.Advice);
+                if(messages.Count>0)cards.Add(Tuple.Create(r,(ReconciliationItem)null,string.Join("\n",messages)+"\n"+Lang.T("Qty")+" "+r.SignedQty));
+            }
+            IssuesButton.Content=Lang.F("Issues ({0})",cards.Count);
+            IssuesButton.Foreground=cards.Count==0?Muted:Session.State==SessionState.Error||Session.Locked>0?Bad:Warn;
+            if(!IssuesOpen)return;
+            var key=string.Join("|",cards.Select(x=>(x.Item2==null?x.Item1.Name:x.Item2.RequestId)+x.Item3))+InstrumentBox.Text+Session.Attached;
+            if(key==issueKey)return;issueKey=key;issueList.Children.Clear();
+            if(cards.Count==0)issueList.Children.Add(Text(Lang.T("No issues"),Good));
+            foreach(var card in cards)
+            {
+                var row=card.Item1;var item=card.Item2;var name=item==null?row.Name:item.AccountKey;
+                var tools=Wrap();
+                if(item!=null)tools.Children.Add(Button("Reconcile",()=>{if(!demo&&Reconcile!=null)Reconcile(item);},true));
+                if(row!=null&&row.Latch.Locked&&row.Connection!="Disconnected"&&item==null&&!row.FlattenPending)tools.Children.Add(Button("Unlock",()=>{if(!demo&&UnlockRow!=null)UnlockRow(row);}));
+                tools.Children.Add(Button("View Logs",()=>{
+                    Sections.SelectedIndex=2;LevelBox.SelectedIndex=0;LogAccount.SelectedIndex=0;LogSearch.Text=name;ToggleIssues();
+                }));
+                if(row!=null&&row.Connection!="Disconnected")tools.Children.Add(Button("Edit",()=>{if(!demo&&RowSettings!=null)RowSettings(row);}));
+                issueList.Children.Add(Card(Stack(Text(name+" · "+(item==null?InstrumentBox.Text:item.InstrumentKey),Gold),Text(card.Item3),tools)));
+            }
+        }
+        internal void UpdateCards()
+        {
+            var session=Session;bool attached=session.Attached;
+            StatusText.Text=Lang.T(session.State.ToString());
+            StatusText.Foreground=session.State==SessionState.Copying?Good:session.State==SessionState.Error?Bad:session.State==SessionState.Paused?Warn:Off;
+            ((Border)DryPill.Parent).Visibility=(attached?session.DryRun:DryRunBox.IsChecked==true)?Visibility.Visible:Visibility.Collapsed;
+            ActiveValue.Text=session.Active+" / "+session.Followers.Length;PausedValue.Text=session.Paused+" / "+session.Locked;
+            int lots=session.Followers.Sum(t=>t.Unprotected);
+            LotsValue.Text=lots.ToString();LotsValue.Foreground=lots>0?Bad:Ink;
+            string currency=MonitorSummary.SingleCurrency(session.Followers.Select(t=>t.Currency));
+            PnlValue.Text=currency==null&&session.Followers.Length>0?Lang.T("Mixed CCY"):MonitorSummary.Money(session.FollowerPnl,ShowCurrency?currency:"");
+            PnlValue.Foreground=session.FollowerPnl<0?Bad:session.FollowerPnl>0?Good:Ink;
+            Footer.Text=Lang.T("Follower P/L")+"   "+PnlValue.Text;
+            bool editable=!attached&&!StartPending;
+            StartButton.IsEnabled=!demo&&editable&&session.Reconciliation.Length==0;
+            LanguageBox.IsEnabled=LeaderBox.IsEnabled=InstrumentBox.IsEnabled=Picker.IsEnabled=UseFront.IsEnabled=RefreshButton.IsEnabled=editable;
+            DryRunBox.IsEnabled=DayDry.IsEnabled=!demo&&editable;
+            PauseButton.Content=Lang.T(session.CanResume?"▶ Resume":"⏸ Pause Entries");
+            StopButton.IsEnabled=FlatFollowers.IsEnabled=!demo&&attached;
+            PauseButton.IsEnabled=!demo&&attached&&(session.CanResume||session.State==SessionState.Copying);
+            FlatSelected.IsEnabled=!demo&&!StartPending;
+            if(StartPending&&!demo)StopButton.IsEnabled=true;
+            foreach(var b in editButtons)b.IsEnabled=!demo&&editable;
+            foreach(var r in Rows)
+            {
+                r.Editable=!demo&&editable;r.Managed=attached&&session.Followers.Any(t=>t.Name==r.Name);
+                r.SessionAttached=attached;r.SessionPaused=session.State==SessionState.Paused;r.SessionFault=session.State==SessionState.Error;r.Demo=demo||StartPending;
+                r.ShowCurrency=ShowCurrency;r.Changed();
+            }
+            int count=attached?Rows.Count(r=>r.Managed&&Refollow.Eligible(r.ExitClosed,r.Enabled||r.FollowPending,r.Latch.Locked,r.Paused,r.Connection=="Connected",r.Position)):0;
+            RefollowButton.Content=Lang.F("Re-follow Closed ({0})",count);RefollowButton.IsEnabled=!demo&&count>0;
+            if(filter.SelectedIndex>0&&Rows.Any(r=>monitor.Contains(r)!=FilterRow(r)))monitor.Refresh();
+            Summary();UpdateIssues();Details();
+        }
     }
     public class KINFXTradeCopier : AddOnBase
     {
@@ -5088,79 +5457,14 @@ stateChanged(attached,"GUARDED PAUSE — no new entries; existing lifecycle + ne
         public KINFXTradeCopierWindow()
         {
             Caption="KINFX Trade Copier";Width=1160;Height=840;MinWidth=960;MinHeight=560;
-            var tabs=new TabControl();TabControlManager.SetIsMovable(tabs,false);TabControlManager.SetCanAddTabs(tabs,false);TabControlManager.SetCanRemoveTabs(tabs,false);TabControlManager.SetFactory(tabs,new KINFXTradeCopierWindowFactory());Content=tabs;tabs.AddNTTabPage(new KINFXTradeCopierTab());
+            var tabs=new TabControl();CopierTheme.Apply(tabs);Background=CopierTheme.Canvas;TabControlManager.SetIsMovable(tabs,false);TabControlManager.SetCanAddTabs(tabs,false);TabControlManager.SetCanRemoveTabs(tabs,false);TabControlManager.SetFactory(tabs,new KINFXTradeCopierWindowFactory());Content=tabs;tabs.AddNTTabPage(new KINFXTradeCopierTab());
             Loaded+=(s,e)=>{if(WorkspaceOptions==null)WorkspaceOptions=new WorkspaceOptions("KINFX-"+Guid.NewGuid().ToString("N"),this);};
-            Closing+=(s,e)=>{foreach(var tab in tabs.Items.OfType<KINFXTradeCopierTab>())if(!tab.CanClose()){e.Cancel=true;MessageBox.Show(this,Lang.T("Close blocked: copier still manages positions / working orders. Guarded pause keeps exits managed. Flatten or resolve the selected instrument, then Stop when flat."),"KINFX safety",MessageBoxButton.OK,MessageBoxImage.Warning);break;}};
+            Closing+=(s,e)=>{foreach(var tab in tabs.Items.OfType<KINFXTradeCopierTab>())if(!tab.CanClose()){e.Cancel=true;new ConfirmationDialog(Lang.T("Close blocked: copier still manages positions / working orders. Guarded pause keeps exits managed. Flatten or resolve the selected instrument, then Stop when flat."),null,false,true){Owner=this}.ShowDialog();break;}};
         }
         public WorkspaceOptions WorkspaceOptions {get;set;}
         public void Restore(XDocument document,XElement element) {if(MainTabControl!=null)MainTabControl.RestoreFromXElement(element);}
         public void Save(XDocument document,XElement element) {if(MainTabControl!=null)MainTabControl.SaveToXElement(element);}
     }
-    public sealed class RiskSettingsDialog : Window
-    {
-        public RiskSettings Result {get;private set;}
-        internal ComboBox FirmChoice {get{return firm;}}
-        internal ComboBox PlanChoice {get{return plan;}}
-        internal ComboBox SizeChoice {get{return size;}}
-        internal RiskSettings CurrentDraft {get{return draft.Settings;}}
-        internal void LoadSelectedPreset() {var p=SelectedPreset();if(p==null)return;draft.Load(p.Apply(draft.Settings,root,optional.IsChecked==true));LoadFields();}
-        bool populating;
-        readonly Dictionary<string,CheckBox> patchFields=new Dictionary<string,CheckBox>();
-        internal string[] CheckedFields {get{return patchFields.Where(p=>p.Value.IsChecked==true).Select(p=>p.Key).ToArray();}}
-        readonly Dictionary<string,TextBox> boxes=new Dictionary<string,TextBox>();
-        readonly CheckBox optional,trail;
-        readonly ComboBox firm,plan,size;
-        readonly TextBlock notes;
-        readonly RiskSettingsDraft draft;
-        readonly string root;
-        public RiskSettingsDialog(RiskSettings initial,string instrumentRoot,int accountCount)
-        {
-            draft=new RiskSettingsDraft(initial);root=instrumentRoot;
-            Title="Risk settings — "+accountCount+" account(s)";Width=670;Height=840;WindowStartupLocation=WindowStartupLocation.CenterOwner;Background=DashboardView.Canvas;Foreground=DashboardView.Ink;
-            var dock=new DockPanel {Margin=new Thickness(20)};Content=dock;
-            var buttons=new StackPanel {Orientation=Orientation.Horizontal,HorizontalAlignment=HorizontalAlignment.Right,Margin=new Thickness(0,12,0,0)};DockPanel.SetDock(buttons,Dock.Bottom);dock.Children.Add(buttons);
-            var apply=new Button {Content="Apply to "+accountCount+" account(s)",Padding=new Thickness(15,8,15,8),Margin=new Thickness(0,0,8,0)};buttons.Children.Add(apply);apply.Click+=(s,e)=>Apply();var cancel=new Button {Content=Lang.T("Cancel"),Padding=new Thickness(15,8,15,8)};buttons.Children.Add(cancel);cancel.Click+=(s,e)=>Close();
-            var panel=new StackPanel();dock.Children.Add(new ScrollViewer {Content=panel,VerticalScrollBarVisibility=ScrollBarVisibility.Auto});
-            panel.Children.Add(new TextBlock {Text=Lang.T("Local risk controls"),FontSize=25,Margin=new Thickness(0,0,0,5)});
-            panel.Children.Add(new TextBlock {Text=Lang.T("All values editable. Zero monetary limits = OFF. Values in account denomination. No compliance guarantee, no historical high inferred. Batch edits apply only checked fields."),Foreground=DashboardView.Muted,TextWrapping=TextWrapping.Wrap,Margin=new Thickness(0,0,0,16)});
-            var presets=new WrapPanel();firm=PresetCombo(160);plan=PresetCombo(230);size=PresetCombo(95);presets.Children.Add(firm);presets.Children.Add(plan);presets.Children.Add(size);panel.Children.Add(presets);
-            firm.ItemsSource=new[]{"Custom"}.Concat(PresetCatalog.All.Select(p=>p.Firm).Distinct().OrderBy(s=>s));firm.SelectedIndex=0;
-            firm.SelectionChanged+=(s,e)=>{plan.ItemsSource=PresetCatalog.All.Where(p=>p.Firm==(string)firm.SelectedItem).Select(p=>p.Plan).Distinct().ToArray();plan.SelectedIndex=0;};
-            plan.SelectionChanged+=(s,e)=>{size.ItemsSource=PresetCatalog.All.Where(p=>p.Firm==(string)firm.SelectedItem&&p.Plan==(string)plan.SelectedItem).Select(p=>p.Size).ToArray();size.SelectedIndex=0;};
-            notes=new TextBlock {Text=Lang.T("Custom: confirm your absolute floor and maximum instrument quantity manually."),Foreground=DashboardView.Muted,TextWrapping=TextWrapping.Wrap,Margin=new Thickness(0,10,0,10)};panel.Children.Add(notes);
-            size.SelectionChanged+=(s,e)=>{var p=SelectedPreset();notes.Text=p==null?"Custom settings":p.Notes;};
-            optional=new CheckBox {Template=DashboardView.PlainCheckTemplate(),Content=Lang.T("Explicitly apply optional / soft DLL if source has an amount"),Foreground=DashboardView.Muted,Margin=new Thickness(0,6,0,8)};panel.Children.Add(optional);
-            var load=new Button {Content=Lang.T("Load selected template into editable fields"),Padding=new Thickness(10,6,10,6),HorizontalAlignment=HorizontalAlignment.Left};panel.Children.Add(load);load.Click+=(s,e)=>{var p=SelectedPreset();if(p==null)return;LoadSelectedPreset();if(!new[]{"MES","MNQ","M2K","MYM","ES","NQ","RTY","YM"}.Contains(root)||p.RawContracts=="—")MessageBox.Show(this,Lang.T("Source mini cap cannot be safely mapped. Set MaxContracts manually for your exact instrument / current scaling."),Lang.T("Manual quantity required"));};
-            foreach(string field in new[]{"Alias","Group","Ratio","Target","Loss","MaxContracts","Floor","Baseline","TrailDistance","HighWater","BestDay","TotalProfit","Consistency"})
-            {
-                var row=new Grid {Margin=new Thickness(0,7,0,0)};row.ColumnDefinitions.Add(new ColumnDefinition {Width=new GridLength(260)});row.ColumnDefinitions.Add(new ColumnDefinition());
-                string label=field=="Target"?"Daily target (local observed P&L)":field=="Loss"?"Daily loss (positive amount)":field=="Floor"?"Confirmed absolute equity floor":field=="Baseline"?"P&L telemetry baseline (editable)":field=="HighWater"?"User / observed local high water":field=="MaxContracts"?"Max exact-instrument contracts":field;
-                if(accountCount>1)
-                {
-                    if(new[]{"Alias","Baseline","HighWater","BestDay","TotalProfit"}.Contains(field))continue;
-                    var check=new CheckBox{Content=label,Template=DashboardView.PlainCheckTemplate(),Foreground=DashboardView.Muted};
-                    patchFields[field]=check;row.Children.Add(check);
-                }
-                else row.Children.Add(new TextBlock {Text=label,VerticalAlignment=VerticalAlignment.Center,Foreground=DashboardView.Muted});
-                var b=new TextBox {Padding=new Thickness(7,4,7,4),Background=DashboardView.Panel,Foreground=DashboardView.Ink,BorderBrush=DashboardView.Line};Grid.SetColumn(b,1);row.Children.Add(b);boxes[field]=b;b.TextChanged+=(sender,args)=>{if(populating)return;draft.Set(field,b.Text);b.BorderBrush=draft.IsInvalid(field)?DashboardView.Bad:DashboardView.Line;b.ToolTip=draft.IsInvalid(field)?Lang.T("Invalid value — retained until corrected; Apply is blocked."):null;};panel.Children.Add(row);
-            }
-            trail=new CheckBox {Template=DashboardView.PlainCheckTemplate(),Content=Lang.T("Enable LOCAL intraday high-water guard (not firm EOD calculation)"),Foreground=DashboardView.Muted,Margin=new Thickness(0,12,0,6),IsChecked=draft.Settings.LocalTrail};if(accountCount==1)panel.Children.Add(trail);
-            panel.Children.Add(new TextBlock {Text=Lang.T("BestDay / TotalProfit are supplied history, used for consistency advisory only. To unlock a persisted latch use the separate confirmed reset while disarmed. Baseline is never automatically reset on restart."),Foreground=DashboardView.Muted,TextWrapping=TextWrapping.Wrap});LoadFields();
-        }
-        static ComboBox PresetCombo(double width) {return DashboardView.Combo(width);}
-        Preset SelectedPreset() {return PresetCatalog.All.FirstOrDefault(p=>p.Firm==(string)firm.SelectedItem&&p.Plan==(string)plan.SelectedItem&&p.Size==(string)size.SelectedItem);}
-        void LoadFields() {populating=true;try{foreach(var item in boxes){item.Value.Text=draft.Text(item.Key);}}finally{populating=false;}if(trail!=null)trail.IsChecked=draft.Settings.LocalTrail;}
-        void Apply()
-        {
-            try
-            {
-                RiskSettings next=draft.Build(trail.IsChecked==true);
-                Result=next;DialogResult=true;
-            }
-            catch(Exception ex){MessageBox.Show(this,ex.Message,Lang.T("Invalid settings"),MessageBoxButton.OK,MessageBoxImage.Warning);}
-        }
-    }
-    // Reflect NT8 Position.AveragePrice and MasterInstrument.TickSize before any consistency read. Missing contract → Unavailable, never a zero.
     static class PlatformPositionContract
     {
         static bool probed,ready;
@@ -5225,9 +5529,7 @@ stateChanged(attached,"GUARDED PAUSE — no new entries; existing lifecycle + ne
         readonly Queue<LogLine> logs=new Queue<LogLine>();
         const int LogCap=2000;
         bool logFileErrorLogged=false;
-        // Plain-text form of the in-memory queue (translated when drawn, so history follows the picked language).
-        string LogText(){var sb=new System.Text.StringBuilder();foreach(var l in logs)sb.Append(l.Time.ToString("HH:mm:ss",CultureInfo.InvariantCulture)).Append("  ").Append(Lang.Show(l.Text)).AppendLine();return sb.ToString();}
-        internal void RedrawLog(){dashboard.RebuildLog(logs,LogText());}
+        internal void RedrawLog(){dashboard.RebuildLog(logs);}
         // Daily log lines are buffered and written once per timer tick (and on close), not one open/write/close per line on the UI thread.
         // Each line goes to the file of its own date, so a line logged at 23:59:59 and flushed after midnight stays in that day's file.
         readonly List<LogLine> dailyPending=new List<LogLine>();
@@ -5277,9 +5579,9 @@ stateChanged(attached,"GUARDED PAUSE — no new entries; existing lifecycle + ne
             {
                 string dir=Path.Combine(DirectoryPath,"logs");Directory.CreateDirectory(dir);
                 string file=Path.Combine(dir,"export-"+DateTime.Now.ToString("yyyyMMdd-HHmmss")+".txt");
-                var names=dashboard.Rows.Select(r=>r.Name).ToArray();
+                var names=dashboard.Rows.Select(r=>r.Name).Concat(saved.Keys).Concat(logs.Select(l=>l.Account)).Where(n=>!string.IsNullOrEmpty(n)).Distinct().ToArray();
                 var sb=new System.Text.StringBuilder();
-                foreach(var l in logs)sb.Append(l.Time.ToString("yyyy-MM-dd HH:mm:ss")).Append("  ").Append(l.Level).Append("  ").Append(LogExport.Mask(l.Text,names)).AppendLine();
+                foreach(var l in dashboard.FilteredLog)sb.Append(l.Time.ToString("yyyy-MM-dd HH:mm:ss")).Append("  ").Append(l.Level).Append("  ").Append(LogExport.Mask(l.Text,names)).AppendLine();
                 File.WriteAllText(file,sb.ToString(),new System.Text.UTF8Encoding(false));
                 Log("Log exported to "+Path.GetFileName(file)+" (account names masked).");
             }
@@ -5289,12 +5591,16 @@ stateChanged(attached,"GUARDED PAUSE — no new entries; existing lifecycle + ne
         string NotifyPath {get{return Path.Combine(DirectoryPath,"notify.txt");}}
         NotifyPrefs.Settings notify=NotifyPrefs.Defaults();readonly NotifyPrefs.Limiter notifyLimiter=new NotifyPrefs.Limiter();
         static NotifyPrefs.Settings LoadNotify(string path){try{if(File.Exists(path))return NotifyPrefs.Parse(File.ReadAllLines(path));}catch{}return NotifyPrefs.Defaults();}
-        void SaveNotify(NotifyPrefs.Settings s)
+        bool SaveNotify(NotifyPrefs.Settings s)
         {
-            if(s==null)return;
-            if((s.EmailEnabled||s.To.Length>0)&&!NotifyPrefs.IsAddress(s.To)){SetNotifyStatus(Lang.T("Not saved: enter one plain email address like name@example.com"),true);return;}
-            try{Directory.CreateDirectory(DirectoryPath);SettingsStore.AtomicWriteLines(NotifyPath,NotifyPrefs.Serialize(s));notify=s;Log(s.Enabled?"Email alerts on: "+string.Join(", ",NotifyPrefs.Kinds.Where(k=>s.On.Contains(k))):"Email alerts off.");SetNotifyStatus(Lang.T(s.Enabled?"Saved. Alerts are on.":"Saved. Alerts are off."),false);}
-            catch(Exception ex){Log("Settings NOT saved: "+LogExport.Reason(ex));SetNotifyStatus(Lang.F("Settings NOT saved: {0}",LogExport.Reason(ex)),true);}
+            if(s==null||s.EmailEnabled&&!s.Enabled){SetNotifyStatus(Lang.T("Not saved: enter one plain email address like name@example.com"),true);return false;}
+            if(!NotifyPrefs.IsAddress(s.To))s.To="";
+            try
+            {
+                Directory.CreateDirectory(DirectoryPath);SettingsStore.AtomicWriteLines(NotifyPath,NotifyPrefs.Serialize(s));
+                notify=s;SetNotifyStatus(Lang.T(s.Enabled?"Saved. Alerts are on.":"Saved. Alerts are off."),false);return true;
+            }
+            catch(Exception ex){Report("Settings NOT saved: "+LogExport.Reason(ex),true);return false;}
         }
         void SetNotifyStatus(string text,bool bad){if(dashboard!=null&&dashboard.NotifyStatus!=null){dashboard.NotifyStatus.Text=text;dashboard.NotifyStatus.Foreground=bad?DashboardView.Bad:DashboardView.Muted;}}
         void TestNotify(NotifyPrefs.Settings s)
@@ -5306,6 +5612,11 @@ stateChanged(attached,"GUARDED PAUSE — no new entries; existing lifecycle + ne
         // (as Warn, so it never mails itself) and never affects copying.
         void NotifyFor(LogLine line)
         {
+            string kind=NotifyPrefs.KindOf(line);
+            if(notify.SoundEnabled&&(kind==NotifyPrefs.Lock||kind==NotifyPrefs.Error||kind==NotifyPrefs.Limit||kind==NotifyPrefs.Disconnect||line.Level=="Error"||line.Level=="Lock"))
+            {
+                try{System.Media.SystemSounds.Exclamation.Play();}catch{ /* Optional audio cannot interrupt the session. */ }
+            }
             var mail=NotifyPrefs.Decide(notify,notifyLimiter,line,dashboard.Rows.Select(r=>r.Name),DateTime.Now);
             if(mail!=null)SendNotifyMail(notify.To,mail.Subject,mail.Body,false);
         }
@@ -5332,67 +5643,103 @@ stateChanged(attached,"GUARDED PAUSE — no new entries; existing lifecycle + ne
         bool closing;
         string leaderName="";
         readonly HashSet<string> estimatedLogged=new HashSet<string>(StringComparer.Ordinal);
-        static bool ntVersionLogged;
         public KINFXTradeCopierTab()
         {
             TabName="Dashboard";Lang.Set(LoadLanguage(LanguagePath));askSkipped=LoadAsk(AskPath);dashboard=new DashboardView();Content=dashboard;
-            engine=new CopierEngine(Log,OnTelemetry,(attached,status)=>{int session=engine.SessionGeneration;Dispatch(()=>dashboard.TrySetSessionState(attached,status,session,engine.SessionGeneration,engine.Attached));},PersistLatch);
+            engine=new CopierEngine(Log,OnTelemetry,(attached,status)=>Dispatch(QueueSnapshot),PersistLatch);
             engine.EventSink=e=>RecordLog(e.Message,e);
             avgWarnTicks=LoadAvgWarnTicks();dashboard.SetAvgWarnTicks(avgWarnTicks);
             WireDashboard();
-            LoadDefault();Refresh();syncNames=CurrentAccountNames();
+            LoadDefault();ShowSettings();Refresh();syncNames=CurrentAccountNames();
             timer=new DispatcherTimer(TimeSpan.FromSeconds(1),DispatcherPriority.Background,(s,e)=>{Tick();FlushDailyFile();},Dispatcher);timer.Start();
         }
-        // Everything that attaches this tab to a DashboardView. Repeated for a rebuilt view after a language change.
+        bool modal;
+        bool Show(CopierDialog dialog)
+        {
+            if(modal)return false;
+            modal=true;
+            try{dialog.Owner=Window.GetWindow(this);return dialog.ShowDialog()==true;}
+            finally{modal=false;}
+        }
         void WireDashboard()
         {
-            dashboard.LanguageChanging=ChangeLanguage;dashboard.Command=Command;dashboard.BulkNotice=Log;dashboard.PauseRow=Pause;dashboard.RowSettings=r=>Edit(new[]{r});dashboard.FollowRow=Follow;dashboard.FlatRow=FlatOne;ShowAsk();dashboard.AskChanged=SetAsk;
-            notify=LoadNotify(NotifyPath);dashboard.ShowNotify(notify);dashboard.NotifySave=SaveNotify;dashboard.NotifyTest=TestNotify;
+            dashboard.LanguageChanging=ChangeLanguage;dashboard.Command=Command;
+            dashboard.PauseRow=Pause;dashboard.RowSettings=r=>Safe(()=>Edit(new[]{r},false));
+            dashboard.FollowRow=Follow;dashboard.FlatRow=r=>Safe(()=>FlatOne(r));
+            dashboard.UnlockRow=r=>Safe(()=>RequestUnlock(r));dashboard.Reconcile=item=>Safe(()=>Review(item));
+            dashboard.EditRows=(rows,batch)=>Safe(()=>Edit(rows,batch));
+            ShowAsk();dashboard.AskChanged=SetAsk;
+            notify=LoadNotify(NotifyPath);dashboard.ShowNotify(notify);dashboard.NotifyTest=TestNotify;
             dashboard.ApplyColumns(LoadColumns(ColumnsPath));dashboard.ColumnsChanged=SaveColumns;
-            dashboard.AvgWarnChanged=ticks=>{Display.AvgWarnTicks=avgWarnTicks=ticks;try{DisplayPrefs.SaveAvgWarnTicks(DisplayPrefsPath,ticks);}catch(Exception ex){Log(string.Format(CultureInfo.InvariantCulture,PositionConsistency.NotSaved,LogExport.Reason(ex)));}RefreshPositionConsistencySafe();};
-            dashboard.LeaderBox.SelectionChanged+=(s,e)=>{if(engine.Attached)return;leaderName=dashboard.LeaderBox.SelectedItem as string ?? "";foreach(var row in dashboard.Rows){row.Role=row.Name==leaderName?"Leader":"Follower";if(row.Role=="Leader")row.Enabled=false;row.Changed();}dashboard.ResortLeaderFirst();};
-            dashboard.AccountGrid.RowEditEnding+=(s,e)=>Dispatch(()=>{foreach(var row in dashboard.Rows){row.Changed();}dashboard.UpdateCards();});
-            dashboard.InstrumentBox.LostKeyboardFocus+=(s,e)=>NormalizeInstrumentBox();
-            dashboard.InstrumentBox.KeyDown+=(s,e)=>{if(e.Key==System.Windows.Input.Key.Enter){NormalizeInstrumentBox();e.Handled=true;}};
-            WireWp1();WireWp2();WireWp3();
+            dashboard.LeaderBox.SelectionChanged+=(s,e)=>{
+                if(engine.Attached||loading)return;
+                leaderName=dashboard.LeaderBox.SelectedItem as string??"";
+                foreach(var row in dashboard.Rows)
+                {
+                    row.Role=row.Name==leaderName?"Leader":"Follower";
+                    if(row.Role=="Leader")row.Enabled=false;
+                    row.Changed();
+                }
+                dashboard.ResortLeaderFirst();dashboard.UpdateCards();
+            };
+            dashboard.InstrumentBox.LostKeyboardFocus+=(s,e)=>Safe(NormalizeInstrumentBox);
+            dashboard.InstrumentBox.KeyDown+=(s,e)=>{if(e.Key==System.Windows.Input.Key.Enter){Safe(NormalizeInstrumentBox);e.Handled=true;}};
+            dashboard.InstrumentPicked=()=>Safe(()=>{if(!engine.Attached){RecordRecent(dashboard.InstrumentBox.Text);NormalizeInstrumentBox();}});
+            dashboard.RecentRoots=LoadRecent;dashboard.ExportLog=ExportLogFile;dashboard.ClearQueue=()=>logs.Clear();
+            ShowSettings();
         }
-        // Work-package wiring hooks: each package fills only its own method.
-        void WireWp1()  // WP1 instrument picker / header
+        void ShowSettings()
         {
-            dashboard.InstrumentPicked+=()=>{if(engine.Attached)return;RecordRecent(dashboard.InstrumentBox.Text);NormalizeInstrumentBox();dashboard.UpdateCards();};
-            dashboard.RecentRoots=LoadRecent;
-            string actual="";
-            try{var v=NinjaTrader.Core.Globals.ProductVersion;if(v!=null)actual=v.ToString();}catch{}
-            dashboard.HeaderNotice=NtVersion.Notice(actual);
-            if(!string.IsNullOrEmpty(dashboard.HeaderNotice)&&!ntVersionLogged){ntVersionLogged=true;Log(dashboard.HeaderNotice);}
+            dashboard.ZoneBox.Text=zone;dashboard.HourBox.Text=resetHour.ToString(CultureInfo.InvariantCulture);
+            dashboard.Boundary.SelectedIndex=boundaryMode==BoundaryMode.Notify?1:0;
+            dashboard.DefaultsForm.Load(Defaults.NewAccount());
+            dashboard.ShowCurrency=Display.ShowCurrency;dashboard.CurrencyBox.IsChecked=Display.ShowCurrency;
+            dashboard.SetAvgWarnTicks(avgWarnTicks);dashboard.FolderNote.Text=DirectoryPath;
         }
-        //
-        //
-        //
-        void WireWp2(){}  // WP2 monitor + settings pages (all wiring lives in the view constructor / build methods)
-        //
-        //
-        //
-        void WireWp3(){dashboard.ExportLog=ExportLogFile;dashboard.ClearQueue=()=>logs.Clear();}  // WP3 log page
-        //
-        //
-        //
-        // Switching language rebuilds the view (all labels are created once). Rows, ticks, drafts and the log are carried over;
-        // nothing reaches the engine, and it is refused while a session is attached so a running copy is never disturbed.
+        void Safe(Action work)
+        {
+            try{work();}
+            catch(Exception ex){Report("UI action failed: "+LogExport.Detail(ex),true);}
+        }
+        void Report(string message,bool error)
+        {
+            Log(message);dashboard.SaveStatus.Text=Lang.Show(message);
+            dashboard.Feedback.Text=error?Lang.Show(message):"";
+            dashboard.SaveStatus.Foreground=error?DashboardView.Bad:DashboardView.Good;
+        }
+        void ApplySnapshot(bool repaint=true)
+        {
+            var session=engine.Snapshot;
+            if(session.Generation!=engine.SessionGeneration)return;
+            if(session.Attached)
+            {
+                dashboard.StartPending=false;
+                dashboard.DryRunBox.IsChecked=session.DryRun;
+            }
+            if(!session.Attached&&dashboard.Session.Attached)
+                foreach(var row in dashboard.Rows)row.InvalidateSessionActivity();
+            dashboard.Session=session;
+            foreach(var row in dashboard.Rows)row.FlattenPending=session.Reconciliation.Any(i=>i.AccountKey==row.Name);
+            if(repaint)dashboard.UpdateCards();
+        }
         bool ChangeLanguage(string code)
         {
-            if(!Lang.IsValid(code))return false;
-            if(engine.Attached){Log("Language can only be changed while stopped (not attached to a session).");return false;}
-            if(!dashboard.TryCommitSettings()){Log("Settings NOT saved: correct invalid per-account Ratio / row values first.");return false;}
-            string error;if(!TryCommitAndPersist(out error)){Log(error);return false;}
+            if(!Lang.IsValid(code)||engine.Attached||modal)return false;
+            string error;if(!TryCommitAndPersist(out error)){Report(error,true);return false;}
             bool dry=dashboard.DryRunBox.IsChecked==true;
-            SaveLanguage(code);Lang.Set(code);
-            string instrument=dashboard.InstrumentBox.Text;int tab=dashboard.Sections.SelectedIndex;
-            dashboard=new DashboardView();Content=dashboard;WireDashboard();
-            dashboard.DryRunBox.IsChecked=dry;dashboard.InstrumentBox.Text=instrument;dashboard.SetAvgWarnTicks(avgWarnTicks);
-            loading=false;Refresh();syncNames=CurrentAccountNames();
-            dashboard.Sections.SelectedIndex=Math.Max(0,Math.Min(tab,dashboard.Sections.Items.Count-1));
-            RedrawLog();dashboard.UpdateCards();
+            var ticks=dashboard.Rows.Where(r=>r.Enabled).Select(r=>r.Name).ToArray();
+            var names=dashboard.SelectedAccounts().Select(r=>r.Name).ToArray();
+            string instrument=dashboard.InstrumentBox.Text;int tab=dashboard.Sections.SelectedIndex,category=dashboard.Categories.SelectedIndex;
+            SaveLanguage(code);Lang.Set(code);dashboard=new DashboardView();Content=dashboard;WireDashboard();
+            dashboard.DryRunBox.IsChecked=dry;dashboard.InstrumentBox.Text=instrument;
+            Refresh();syncNames=CurrentAccountNames();
+            foreach(var r in dashboard.Rows)
+            {
+                if(ticks.Contains(r.Name))r.Enabled=true;
+                if(names.Contains(r.Name))dashboard.AccountList.SelectedItems.Add(r);
+            }
+            dashboard.Sections.SelectedIndex=tab;dashboard.Categories.SelectedIndex=category;
+            RedrawLog();ApplySnapshot();
             Log(Lang.F("Language changed to {0}.",Lang.Names[Array.IndexOf(Lang.Codes,code)]));
             return true;
         }
@@ -5451,7 +5798,7 @@ stateChanged(attached,"GUARDED PAUSE — no new entries; existing lifecycle + ne
             Display.Density=(string)x.Attribute("density")??"Comfortable";
             Display.AvgWarnTicks=avgWarnTicks;
             saved.Clear();foreach(var r in records)saved[r.Name]=r;
-            dashboard.InstrumentBox.Text=(string)x.Attribute("instrument")??"MES 12-26";
+            dashboard.InstrumentBox.Text=(string)x.Attribute("instrument")??dashboard.InstrumentBox.Text;
             
             string z=(string)x.Attribute("zone")??"Central Standard Time";TimeZoneInfo.FindSystemTimeZoneById(z);zone=z;
             resetHour=(int?)x.Attribute("resetHour")??17;if(resetHour<0||resetHour>23)throw new InvalidDataException(Lang.T("Reset hour outside 0–23"));
@@ -5462,19 +5809,23 @@ stateChanged(attached,"GUARDED PAUSE — no new entries; existing lifecycle + ne
         {
             if(engine.Attached){Log("Refresh blocked while managing a session.");return;}
             if(dashboard.Rows.Any(r=>r.HasDraftError)){Log("Correct invalid settings before refreshing accounts.");return;}
-            if(loading)return;loading=true;
+            if(loading||modal||dashboard.StartPending)return;loading=true;
             try
             {
                 foreach(var r in dashboard.Rows)saved[r.Name]=Record(r);MergeLatches();
                 Account[] accounts;lock(Account.All)accounts=Account.All.Where(a=>CopierEngine.Listable(a)).OrderBy(a=>a.Name).ToArray();
+                var selected=dashboard.Rows.Where(r=>r.Enabled).Select(r=>r.Account).ToArray();
                 dashboard.Rows.Clear();
                 foreach(var a in accounts)
                 {
                     SavedAccount stored;saved.TryGetValue(a.Name,out stored);
                     dashboard.Rows.Add(new AccountRow {Account=a,Name=a.Name,Role=a.Name==leaderName?"Leader":"Follower",Currency=a.Denomination.ToString(),Connection=a.Connection==null?"Disconnected":a.Connection.Status.ToString(),Status=stored!=null&&stored.Latch.Locked?stored.Latch.Reason:"Disarmed",Settings=WithAlias(stored==null?NewSettingsFor(a):stored.Settings.Clone(),a.Name),Latch=stored==null?new RiskLatch():new RiskLatch {Locked=stored.Latch.Locked,Reason=stored.Latch.Reason}});
                 }
+                dashboard.OfflineLocks=saved.Values.Where(v=>v.Latch.Locked&&!accounts.Any(a=>a.Name==v.Name))
+                    .Select(v=>new AccountRow{Name=v.Name,Role="Follower",Settings=v.Settings.Clone(),Connection="Disconnected",Latch=v.Latch}).ToArray();
                 string keep=leaderName;dashboard.LeaderBox.ItemsSource=accounts.Where(CopierEngine.Listable).Select(a=>a.Name).ToArray();if(!string.IsNullOrEmpty(keep)&&accounts.Any(a=>a.Name==keep))dashboard.LeaderBox.SelectedItem=keep;else dashboard.LeaderBox.SelectedIndex=-1;
-                RefreshPositionConsistencySafe();
+                foreach(var row in dashboard.Rows)if(selected.Contains(row.Account))row.Enabled=true;
+                dashboard.ResortLeaderFirst();RefreshPositionConsistencySafe();
                 dashboard.UpdateCards();
             }
             catch(Exception ex){Log("Refresh error: "+LogExport.Detail(ex));}finally{loading=false;}
@@ -5492,23 +5843,31 @@ stateChanged(attached,"GUARDED PAUSE — no new entries; existing lifecycle + ne
             session.SetAttributeValue("showCurrency",Display.ShowCurrency);session.SetAttributeValue("density",Display.Density);
             return x;
         }
-        internal bool TryCommitAndPersist(out string error)
+        internal bool TryCommitAndPersist(out string error,bool background=false)
         {
             if(settingsCorrupt){error="Unreadable settings. Start blocked to preserve the original file.";return false;}
-            bool savedOk=SettingsStore.TryCommitAndPersist(dashboard.TryCommitSettings,()=>{
+            // Periodic risk checkpoints use accepted settings. Editing an unsaved alert address must
+            // neither suppress a high-water update nor pause a running session.
+            Func<bool> validate=dashboard.TryCommitSettings;
+            if(background)validate=()=>dashboard.Rows.All(r=>!r.HasDraftError&&r.Settings.Valid());
+            bool savedOk=SettingsStore.TryCommitAndPersist(validate,()=>{
                 SettingsStore.AtomicSave(SettingsPath,Export());
                 SettingsStore.AtomicSave(Path.Combine(DirectoryPath,"last-workspace.xml"),new XElement("Last",new XAttribute("id",instanceId)));
             },out error);
             if(!savedOk&&engine.Attached)engine.GuardedPause();
             return savedOk;
         }
-        void Persist(){string error;if(!TryCommitAndPersist(out error))Log(error);}
+        void Persist(){string error;if(!TryCommitAndPersist(out error,true))Log(error);}
         void Log(string message){RecordLog(message,null);}
         void RecordLog(string message,CopierEvent structured)
         {
             Action record=()=>
             {
                 var line=structured==null?LogClassifier.Classify(message,dashboard.Rows.Select(r=>r.Name)):LogClassifier.Classify(structured);if(structured==null)line.Time=DateTime.Now;
+                if(dashboard.StartPending&&(line.Text.StartsWith("Start refused:",StringComparison.Ordinal)||line.Level=="Error"&&!engine.Attached))
+                {dashboard.StartPending=false;dashboard.UpdateCards();}
+                if(line.Level=="Error"||line.Text.StartsWith("Start refused:",StringComparison.Ordinal)||line.Text.StartsWith("Stop refused:",StringComparison.Ordinal))
+                    dashboard.Feedback.Text=line.MessageText;
                 logs.Enqueue(line);while(logs.Count>LogCap)logs.Dequeue();
                 dashboard.AddLog(line);AppendDailyFile(line);NotifyFor(line);
             };
@@ -5518,9 +5877,7 @@ stateChanged(attached,"GUARDED PAUSE — no new entries; existing lifecycle + ne
             if(closing){CloseTimeFileLine(message);return;}
             Dispatch(record);
         }
-        AccountRow[] Selected() {return dashboard.SelectedRows();}
-        // Title stays English: automation finds this dialog by it and must not depend on the picked language. Body text is translated.
-        bool Confirm(string text) {return MessageBox.Show(Window.GetWindow(this),text,"KINFX confirmation",MessageBoxButton.YesNo,MessageBoxImage.Warning)==MessageBoxResult.Yes;}
+        bool Confirm(string text){return Show(new ConfirmationDialog(text));}
         // A skippable confirmation. When the user turned this kind off (Settings tab, "Ask before") the action goes ahead and the Logs tab says so.
         bool ConfirmScope(string kind,string text)
         {
@@ -5541,56 +5898,153 @@ stateChanged(attached,"GUARDED PAUSE — no new entries; existing lifecycle + ne
             catch(Exception ex){if(ask)askSkipped.Add(kind);else askSkipped.Remove(kind);Log("Settings NOT saved: "+LogExport.Reason(ex));ShowAsk();}
         }
         string ColumnsPath {get{return Path.Combine(DirectoryPath,"columns.txt");}}
-        static HashSet<string> LoadColumns(string path){return ColumnPrefs.Load(path);}
+        static HashSet<string> LoadColumns(string path){try{return new HashSet<string>(File.ReadAllLines(path).Where(l=>l.StartsWith("show=monitor:",StringComparison.Ordinal)).Select(l=>l.Substring(13)));}catch{return new HashSet<string>();}}
         // Display only: never touches settings, engine or orders. A failed save keeps the on-screen choice for this window and says so.
-        void SaveColumns(HashSet<string> hidden){try{Directory.CreateDirectory(DirectoryPath);SettingsStore.AtomicWriteLines(ColumnsPath,ColumnPrefs.Serialize(hidden));}catch(Exception ex){Log("Settings NOT saved: "+LogExport.Reason(ex));}}
+        void SaveColumns(HashSet<string> visible){try{Directory.CreateDirectory(DirectoryPath);SettingsStore.AtomicWriteLines(ColumnsPath,visible.OrderBy(k=>k).Select(k=>"show=monitor:"+k).ToArray());}catch(Exception ex){Log("Settings NOT saved: "+LogExport.Reason(ex));}}
         void ShowAsk(){foreach(var k in ConfirmPrefs.Kinds){var cb=dashboard.AskBox(k);if(cb!=null)cb.IsChecked=!askSkipped.Contains(k);}}
         void Command(string c)
         {
-            try
-            {
-                if(c=="refresh"){Refresh();return;}
-                if(c=="save"){string error;Log(TryCommitAndPersist(out error)?"Settings saved.":error);return;}
-                if(c=="pause"){engine.GuardedPause();return;}if(c=="resume"){Resume();return;}if(c=="refollow"){RefollowClosed();return;}if(c=="stop"){engine.StopFlat();return;}
-                if(c=="start"){Start();return;}
-                if(c=="flattenSelected"){Flatten(Selected().Where(r=>r.Role!="Leader"&&dashboard.IsVisibleRow(r)).ToArray(),ConfirmPrefs.FlattenScope);return;}
-                if(c=="flattenManaged")
+            dashboard.Feedback.Text="";
+            Safe(()=>{
+                if(dashboard.StartPending&&c!="stop")return;
+                switch(c)
                 {
-                    var session=engine.Snapshot;
-                    if(!session.Attached)return;
-                    Flatten(dashboard.Rows.Where(r=>session.Followers.Any(t=>t.Name==r.Name)).ToArray(),ConfirmPrefs.FlattenScope);
-                    return;
+                    case "refresh":Refresh();return;
+                    case "pause":engine.GuardedPause();return;
+                    case "resume":Resume();return;
+                    case "refollow":RefollowClosed();return;
+                    case "stop":engine.StopFlat();dashboard.StartPending=false;dashboard.UpdateCards();return;
+                    case "start":Start();return;
+                    case "flattenSelected":Flatten(dashboard.Highlighted().Where(r=>r.Role!="Leader").ToArray(),ConfirmPrefs.FlattenScope);return;
+                    case "flattenManaged":
+                        var session=engine.Snapshot;
+                        if(session.Attached)Flatten(session.Followers.Select(f=>dashboard.Rows.Single(r=>r.Name==f.Name)).ToArray(),ConfirmPrefs.FlattenScope,true);
+                        return;
+                    case "alerts":SaveOptions(c);return;
                 }
-                if(c=="pauseSelected"||c=="resumeSelected"){dashboard.SetSelectedPause(c=="pauseSelected");return;}
-                if(engine.Attached){Log("Settings / enabled edits blocked during session. Pause per account or stop when flat first.");return;}
-                if(c=="daySettings"){EditTradingDay();return;}
-                if(c=="unlockAll"){UnlockAll();return;}
-                if(c=="batch"){Edit(Selected());return;}
-                if(c=="enable"||c=="disable"){foreach(var row in Selected()){row.Enabled=c=="enable"&&row.Role!="Leader"&&CopierEngine.Listable(row.Account);row.Changed();}dashboard.UpdateCards();}
-            }
-            catch(Exception ex){Log("UI action failed: "+LogExport.Detail(ex));}
+                if(engine.Attached){Report("Stop flat before risk edits. Active engine uses immutable settings snapshots.",true);return;}
+                var rows=dashboard.SelectedAccounts();
+                switch(c)
+                {
+                    case "save":case "day":case "defaults": SaveOptions(c);return;
+                    case "unlockAll":UnlockAll();return;
+                    case "resetOne":ResetBaselines(rows.Length==1?rows:new AccountRow[0]);return;
+                    case "resetAll":ResetBaselines(dashboard.Rows.Where(r=>r.Role!="Leader").ToArray());return;
+                    case "applyDefaults":
+                        rows=rows.Where(r=>r.Role!="Leader").ToArray();
+                        RiskSettings value;
+                        if(!dashboard.DefaultsForm.TryRead(out value)){Report("Check quantities and limits. Use a decimal point.",true);return;}
+                        ApplyChanges(rows,rows.Select(r=>value.ApplyTo(r.Settings)).ToArray(),true);return;
+                    case "preset":
+                        var preset=dashboard.SelectedPreset;if(preset==null)return;
+                        string root=InstrumentText().Split(' ')[0].ToUpperInvariant();
+                        ApplyChanges(rows,rows.Select(r=>preset.Apply(r.Settings,root,dashboard.OptionalLoss.IsChecked==true)).ToArray(),true);return;
+                }
+            });
         }
-        void EditTradingDay()
+        void SaveOptions(string kind)
         {
-            var window=new Window {Title=Lang.T("Trading-day settings (local observation)"),Width=500,Height=340,Owner=Window.GetWindow(this),WindowStartupLocation=WindowStartupLocation.CenterOwner,Background=DashboardView.Canvas,Foreground=DashboardView.Ink};
-            var panel=new StackPanel {Margin=new Thickness(20)};window.Content=panel;
-            panel.Children.Add(new TextBlock {Text=Lang.T("Windows timezone ID (DST aware)"),Margin=new Thickness(0,0,0,8)});var z=new TextBox {Text=zone,Padding=new Thickness(8)};panel.Children.Add(z);
-            panel.Children.Add(new TextBlock {Text=Lang.T("Reset boundary hour 0–23 (no automatic latch / baseline reset)"),TextWrapping=TextWrapping.Wrap,Margin=new Thickness(0,10,0,8)});var h=new TextBox {Text=resetHour.ToString(),Padding=new Thickness(8)};panel.Children.Add(h);
-            var pauseAt=new CheckBox{Content=Lang.T("Pause new entries at the boundary (off = notice only)"),IsChecked=boundaryMode==BoundaryMode.Pause,Foreground=DashboardView.Ink,Margin=new Thickness(0,12,0,0),Tag="boundaryPause"};panel.Children.Add(pauseAt);
-            var apply=new Button {Content=Lang.T("Confirm local day boundary"),Padding=new Thickness(8),Margin=new Thickness(0,14,0,0)};panel.Children.Add(apply);
-            apply.Click+=(s,e)=>{try{TimeZoneInfo.FindSystemTimeZoneById(z.Text.Trim());int hour;if(!int.TryParse(h.Text,out hour)||hour<0||hour>23)throw new ArgumentException(Lang.T("Hour must be 0–23"));zone=z.Text.Trim();resetHour=hour;boundaryMode=pauseAt.IsChecked==true?BoundaryMode.Pause:BoundaryMode.Notify;lastDay=RiskPolicy.TradingDay(DateTime.UtcNow,zone,resetHour);Persist();window.Close();}catch(Exception ex){MessageBox.Show(window,ex.Message,Lang.T("Invalid trading-day setting"));}};window.ShowDialog();
+            if(!dashboard.TryCommitSettings()){Report("Check account values, day, drift and alert settings.",true);return;}
+            var previousDefaults=Defaults;
+            string previousZone=zone,previousMode=boundaryMode,previousDay=lastDay;
+            int previousHour=resetHour;bool previousCurrency=Display.ShowCurrency;
+            if(kind=="defaults"||kind=="save")Defaults=dashboard.DefaultsForm.Read();
+            if(kind=="day"||kind=="save")
+            {
+                zone=dashboard.ZoneBox.Text.Trim();resetHour=int.Parse(dashboard.HourBox.Text,CultureInfo.InvariantCulture);
+                boundaryMode=dashboard.Boundary.SelectedIndex==1?BoundaryMode.Notify:BoundaryMode.Pause;
+                lastDay=RiskPolicy.TradingDay(DateTime.UtcNow,zone,resetHour);
+            }
+            bool alerts=kind=="save"||kind=="alerts";
+            if(alerts)Display.ShowCurrency=dashboard.ShowCurrency=dashboard.CurrencyBox.IsChecked==true;
+            string error;
+            if(!TryCommitAndPersist(out error))
+            {
+                Defaults=previousDefaults;zone=previousZone;resetHour=previousHour;boundaryMode=previousMode;lastDay=previousDay;
+                dashboard.ShowCurrency=Display.ShowCurrency=previousCurrency;
+                Report(error,true);return;
+            }
+            if(alerts)
+            {
+                int ticks=int.Parse(dashboard.DriftBox.Text,CultureInfo.InvariantCulture);
+                DisplayPrefs.SaveAvgWarnTicks(DisplayPrefsPath,ticks);Display.AvgWarnTicks=avgWarnTicks=ticks;
+                RefreshPositionConsistencySafe();
+                if(!SaveNotify(dashboard.ReadNotify()))return;
+            }
+            dashboard.UpdateCards();Report("Settings saved.",false);
+        }
+        void ResetBaselines(AccountRow[] rows)
+        {
+            if(rows.Length==0||engine.Attached){Report("Select accounts first.",true);return;}
+            var inst=Instrument.GetInstrument(InstrumentText(),false);
+            if(inst==null||!Confirm(Lang.F("Reset observed P/L baselines on {0}? Locks and high-water marks remain.",inst.FullName)+"\n"+string.Join("\n",rows.Select(r=>r.Name))))return;
+            var changes=new List<RiskSettings>();
+            foreach(var row in rows)
+            {
+                var a=row.Account;
+                if(!engine.CanUnlock(row.Name)||!CopierEngine.Listable(a)||!CopierEngine.Clean(a,inst))
+                {Report("Unlock requires selected instrument flat / no working orders.",true);return;}
+                var next=row.Settings.Clone();
+                next.Baseline=a.Get(AccountItem.RealizedProfitLoss,a.Denomination)+a.Get(AccountItem.UnrealizedProfitLoss,a.Denomination);
+                next.BaselineSet=true;
+                changes.Add(next);
+            }
+            ApplyChanges(rows,changes.ToArray(),false);
+        }
+        void ApplyChanges(AccountRow[] rows,RiskSettings[] changes,bool ask)
+        {
+            if(rows.Length==0){Report("Select accounts first.",true);return;}
+            if(ask&&!Confirm(Lang.F("Apply changes to {0} accounts?",rows.Length)+"\n"+string.Join("\n",rows.Select(r=>r.Name))))return;
+            if(engine.Attached||rows.Any(r=>!dashboard.Rows.Contains(r))||changes.Any(x=>!x.Valid())||!dashboard.TryCommitSettings())
+            {Report("Check account values, day, drift and alert settings.",true);return;}
+            var originals=rows.Select(r=>r.Settings).ToArray();
+            for(int i=0;i<rows.Length;i++)rows[i].Settings=changes[i];
+            string error;bool ok=TryCommitAndPersist(out error);
+            if(!ok)for(int i=0;i<rows.Length;i++){rows[i].Settings=originals[i];saved[rows[i].Name]=Record(rows[i]);}
+            dashboard.RefreshAccountViews();
+            dashboard.UpdateCards();Report(ok?"Settings saved.":error,!ok);
+        }
+        void Edit(AccountRow[] rows,bool batch)
+        {
+            if(rows.Length==0||!batch&&rows.Length!=1){Report("Select accounts first.",true);return;}
+            if(engine.Attached){Report("Stop flat before risk edits. Active engine uses immutable settings snapshots.",true);return;}
+            if(batch)
+            {
+                var dialog=new BulkApplyDialog(rows,dashboard.Rows.FirstOrDefault(r=>r.Role=="Leader"));
+                if(Show(dialog))ApplyChanges(rows,dialog.Results,false);
+                return;
+            }
+            var editor=new AccountEditorDialog(rows[0]);
+            if(!Show(editor))return;
+            if(editor.StateAction=="reset")ResetBaselines(rows);
+            else if(editor.StateAction=="unlock")RequestUnlock(rows[0]);
+            else ApplyChanges(rows,new[]{editor.Result},false);
+        }
+        void RequestUnlock(AccountRow row)
+        {
+            if(row.Latch.Locked&&Confirm(Lang.F("Account {0} remains LOCKED: {1}.\nRequest unlock? This does NOT arm copying; current risk conditions will be rechecked, baseline unchanged.",row.Name,Lang.Show(row.Latch.Reason))))
+            {Unlock(row);dashboard.UpdateCards();}
+        }
+        void Review(ReconciliationItem item)
+        {
+            var current=engine.Snapshot.Reconciliation.FirstOrDefault(i=>i.RequestId==item.RequestId);
+            if(current==null)return;
+            var dialog=new ReconciliationDialog(current);
+            if(!Show(dialog)||!engine.Snapshot.Reconciliation.Any(i=>i.AccountKey==item.AccountKey&&i.RequestId==item.RequestId))return;
+            if(dialog.Verified)engine.AcknowledgeFlattenConfirmed(item.AccountKey);
+            else engine.AcknowledgeFlattenAbandoned(item.AccountKey);
         }
         void Start()
         {
-            if(engine.Attached||engine.PendingFlatten){Log("Resolve the active session or pending flatten first.");return;}
-            if(!dashboard.TryCommitSettings()){Log("Start refused: unresolved inline validation error.");return;}
-            if(settingsCorrupt){Log("Start blocked: settings persistence error. Review / reset while disarmed.");return;}
+            if(dashboard.StartPending||engine.Attached||engine.PendingFlatten){Report("Resolve the active session or pending flatten first.",true);return;}
+            if(!dashboard.TryCommitSettings()){Report("Check account values, day, drift and alert settings.",true);return;}
+            if(settingsCorrupt){Report("Start blocked: settings persistence error. Review / reset while disarmed.",true);return;}
             var leader=dashboard.Rows.FirstOrDefault(r=>r.Name==(string)dashboard.LeaderBox.SelectedItem);
-            if(leader==null){Log("Choose a leader.");return;}
-            var inst=Instrument.GetInstrument(InstrumentText(),false);if(inst==null){Log("Unknown exact instrument.");return;}
+            if(leader==null){Report("Choose a leader.",true);return;}
+            var inst=Instrument.GetInstrument(InstrumentText(),false);if(inst==null){Report("Unknown exact instrument.",true);return;}
             latchesUnreadable=false;MergeLatches();if(latchesUnreadable)return;foreach(var row in dashboard.Rows){SavedAccount stored;if(saved.TryGetValue(row.Name,out stored)&&stored.Latch.Locked)row.Latch=stored.Latch;}
-            var selected=dashboard.Rows.Where(r=>r.Enabled&&r!=leader&&!r.Paused).ToArray();if(selected.Length==0){Log("Enable at least one unpaused follower.");return;}
-            if(selected.Any(r=>!r.Settings.Valid()||r.Latch.Locked)){Log("Invalid finite settings or risk-latched follower. Review Settings / confirmed reset.");return;}
+            var selected=dashboard.Rows.Where(r=>r.Enabled&&r!=leader&&!r.Paused).ToArray();if(selected.Length==0){Report("Enable at least one unpaused follower.",true);return;}
+            if(selected.Any(r=>!r.Settings.Valid()||r.Latch.Locked)){Report("Invalid finite settings or risk-latched follower. Review Settings / confirmed reset.",true);return;}
             var mode=CaptureMode();
             var settings=selected.Select(r=>r.Settings.Clone()).ToArray();
             var generation=engine.SessionGeneration;
@@ -5606,12 +6060,15 @@ stateChanged(attached,"GUARDED PAUSE — no new entries; existing lifecycle + ne
             if(selected.Any(r=>locks.ContainsKey(r.Name))){Log("Start refused: risk lock changed during confirmation.");return;}
             // Explicit observed baseline initialization, persisted BEFORE subscriptions can arm.
             foreach(var r in selected)if(!mode.DryRun&&!r.Settings.BaselineSet){double raw=r.Account.Get(AccountItem.RealizedProfitLoss,r.Account.Denomination)+r.Account.Get(AccountItem.UnrealizedProfitLoss,r.Account.Denomination);if(!RiskPolicy.Finite(raw)){Log("Invalid baseline telemetry: "+r.Name);return;}r.Settings.Baseline=raw;r.Settings.BaselineSet=true;}
-            string error;if(!TryCommitAndPersist(out error)){Log(error);return;}
+            string error;if(!TryCommitAndPersist(out error)){Report(error,true);return;}
             var scope=selected.Select((r,i)=>{
                 settings[i].Baseline=r.Settings.Baseline;settings[i].BaselineSet=r.Settings.BaselineSet;
                 return Tuple.Create(r.Account,settings[i],new RiskLatch{Locked=r.Latch.Locked,Reason=r.Latch.Reason});
             }).ToArray();
-            engine.Start(leader.Account,inst,scope,mode);
+            startFollowers=selected.Select(r=>r.Account).ToArray();
+            dashboard.StartPending=true;dashboard.UpdateCards();
+            try{engine.Start(leader.Account,inst,scope,mode);}
+            catch{dashboard.StartPending=false;dashboard.UpdateCards();throw;}
         }
         void Follow(AccountRow row,bool following)
         {
@@ -5624,20 +6081,6 @@ stateChanged(attached,"GUARDED PAUSE — no new entries; existing lifecycle + ne
         }
         void Pause(AccountRow row,bool paused)
         {if(row.Role=="Leader"){Log("Use global guarded pause for leader.");return;}row.Paused=paused;row.Changed();engine.PauseAccount(row.Name,paused);dashboard.UpdateCards();}
-        void Edit(AccountRow[] rows)
-        {
-            if(rows.Length==0){Log("Select accounts first.");return;}if(engine.Attached){Log("Stop flat before risk edits. Active engine uses immutable settings snapshots.");return;}
-            var dialog=new RiskSettingsDialog(rows[0].Settings,dashboard.InstrumentBox.Text.Split(' ')[0],rows.Length){Owner=Window.GetWindow(this)};
-            // Latch is not silently cleared by risk edits; explicit confirmation follows for a locked row.
-            if(dialog.ShowDialog()!=true)return;
-            var changes=rows.Select(r=>rows.Length==1?dialog.Result.Clone():BulkEdit.Patch(r.Settings,dialog.Result,dialog.CheckedFields)).ToArray();
-            for(int n=0;n<rows.Length;n++){rows[n].Settings=changes[n];rows[n].Changed();}
-            string error;if(!TryCommitAndPersist(out error)){Log(error);return;}
-            Log("Applied settings to "+rows.Length+" account(s).");
-            if(rows.Length==1&&rows[0].Latch.Locked&&Confirm(Lang.F("Account {0} remains LOCKED: {1}.\nRequest unlock? This does NOT arm copying; current risk conditions will be rechecked, baseline unchanged.",rows[0].Name,Lang.Show(rows[0].Latch.Reason))))Unlock(rows[0]);
-        }
-        // Unlock all: one confirmation for every locked follower. Each account is checked with the same rules as the single unlock (RiskPolicy.UnlockBlock);
-        // only the ones that pass are unlocked, the rest stay locked and the Logs tab names why. Still disarmed afterwards; nothing is sent.
         // ---- S1: resume after a pause, trading-day boundary mode, re-follow closed followers ----
         string boundaryMode=BoundaryMode.Pause;
         void Resume()
@@ -5666,7 +6109,7 @@ stateChanged(attached,"GUARDED PAUSE — no new entries; existing lifecycle + ne
             var locked=dashboard.Rows.Where(r=>r.Role!="Leader"&&r.Latch.Locked).ToArray();
             if(locked.Length==0){Log("Unlock all: no locked account.");return;}
             var inst=Instrument.GetInstrument(InstrumentText(),false);
-            if(inst==null){Log("Unknown exact instrument.");return;}
+            if(inst==null){Report("Unknown exact instrument.",true);return;}
             var ok=new List<AccountRow>();var keep=new List<string>();
             foreach(var row in locked)
             {
@@ -5710,38 +6153,64 @@ stateChanged(attached,"GUARDED PAUSE — no new entries; existing lifecycle + ne
         }
         void FlatOne(AccountRow row)
         {
-            if(row==null||row.Account==null){Log("Flat: no account.");return;}
+            if(dashboard.StartPending||row==null||row.Account==null){Log("Flat: no account.");return;}
             if(row.Role=="Leader"){Log("Flatten the leader separately in NinjaTrader.");return;}
             Flatten(new[]{row},ConfirmPrefs.FlatOne);
         }
         ExecutionMode CaptureMode()
         {return engine.Attached?engine.Mode:new ExecutionMode(dashboard.DryRunBox.IsChecked==true);}
-        void Flatten(AccountRow[] rows,string kind)
+        Account[] startFollowers=new Account[0];
+        void Flatten(AccountRow[] rows,string kind,bool managed=false)
         {
-            if(rows.Length==0||rows.Any(r=>r.Account==null||r.Role=="Leader")){Log("Select follower accounts to flatten.");return;}
+            if(rows.Length==0||rows.Any(r=>r.Account==null||r.Role=="Leader")){Report("Select follower accounts to flatten.",true);return;}
             var inst=Instrument.GetInstrument(InstrumentText(),false);
-            if(inst==null){Log("Flatten: exact instrument unknown.");return;}
-            var targets=rows.Select(r=>r.Account).Distinct().ToArray();
+            if(inst==null){Report("Flatten: exact instrument unknown.",true);return;}
+            var targets=rows.Select(r=>r.Account).ToArray();
             var mode=CaptureMode();int generation=engine.SessionGeneration;
-            string prefix=mode.DryRun?Lang.T("*** DRY RUN: nothing will be sent; decisions are only logged. ***")+"\n\n":"";
-            string question=prefix+"FLATTEN "+inst.FullName+" ("+targets.Length+")\n"+string.Join("\n",targets.Select(a=>a.Name));
-            // Never silently include a hidden, off or unmanaged row in a multi-account request.
+            bool one=kind==ConfirmPrefs.FlatOne;
+            var leader=one?null:dashboard.Rows.FirstOrDefault(r=>r.Role=="Leader");
             var active=engine.Snapshot;
-            bool expanded=kind!=ConfirmPrefs.FlatOne&&rows.Any(r=>!dashboard.IsVisibleRow(r)||!r.Enabled||!active.Followers.Any(t=>t.Name==r.Name));
-            if(!(expanded?Confirm(question):ConfirmScope(kind,question)))return;
-            if(generation!=engine.SessionGeneration||targets.Any(a=>!CopierEngine.Listable(a)))return;
+            if(active.Generation!=generation||active.Attached!=engine.Attached)return;
+            if(managed&&(!active.Attached||startFollowers.Length!=targets.Length||!startFollowers.All(targets.Contains)))
+            {Log("Flatten refused: refresh changed or ambiguous accounts.");return;}
+            bool expanded=!one&&rows.Any(r=>!dashboard.IsVisibleRow(r)||!r.Enabled||!active.Followers.Any(t=>t.Name==r.Name));
+            bool include=false;
+            askSkipped=LoadAsk(AskPath);
+            if(expanded||ConfirmPrefs.MustAsk(kind,askSkipped))
+            {
+                string question=(mode.DryRun?Lang.T("*** DRY RUN: nothing will be sent; decisions are only logged. ***")+"\n\n":"")+
+                    Lang.F("Flatten {0} on {1} accounts?",inst.FullName,targets.Length)+"\n"+string.Join("\n",targets.Select(a=>a.Name));
+                var dialog=new ConfirmationDialog(question,leader==null?null:leader.Name,true);
+                if(!Show(dialog))return;
+                include=leader!=null&&dialog.IncludeLeader.IsChecked==true;
+            }
+            if(include)targets=targets.Concat(new[]{leader.Account}).ToArray();
+            if(generation!=engine.SessionGeneration||active.Attached!=engine.Attached||targets.Any(a=>!CopierEngine.Listable(a)))return;
             lock(Account.All)if(targets.Any(a=>!Account.All.Contains(a)||Account.All.Count(x=>x.Name==a.Name&&CopierEngine.Listable(x))!=1))
             {Log("Flatten refused: refresh changed or ambiguous accounts.");return;}
             if(!mode.DryRun)foreach(var r in rows)r.UserFlattened=true;
-            if(kind==ConfirmPrefs.FlatOne)engine.FlattenAccount(targets[0],inst,mode);
-            else engine.FlattenSelected(targets,inst,mode);
+            if(one)engine.FlattenAccount(targets[0],inst,mode);
+            else if(managed)engine.FlattenManagedFollowers(mode,include);
+            else engine.FlattenSelected(targets,inst,mode,include);
+        }
+        bool refreshQueued;
+        void QueueSnapshot()
+        {
+            if(refreshQueued)return;
+            refreshQueued=true;
+            Dispatcher.BeginInvoke(DispatcherPriority.Background,new Action(()=>{
+                refreshQueued=false;
+                if(!cleaned)ApplySnapshot();
+            }));
         }
         void OnTelemetry(AccountTelemetry t)
         {
             Dispatch(()=>
             {
                 var row=dashboard.Rows.FirstOrDefault(r=>r.Name==t.Name);if(row==null)return;
-                bool wasLocked=row.Latch.Locked;if(!engine.Attached||!row.ApplyTelemetry(t,engine.SessionGeneration))return;dashboard.UpdateCards();if(!wasLocked&&row.Latch.Locked)Persist();
+                bool wasLocked=row.Latch.Locked;if(!engine.Attached||!row.ApplyTelemetry(t,engine.SessionGeneration))return;
+                QueueSnapshot();
+                if(!wasLocked&&row.Latch.Locked)Persist();
             });
         }
         internal static void PollCashBalances(IEnumerable<AccountRow> rows,Func<AccountRow,bool> connected,Func<AccountRow,double> readCash)
@@ -5801,12 +6270,7 @@ stateChanged(attached,"GUARDED PAUSE — no new entries; existing lifecycle + ne
             Account[] accounts;lock(Account.All)accounts=Account.All.Where(a=>CopierEngine.Listable(a)).ToArray();
             return accounts.Select(a=>a.Name).ToArray();
         }
-        bool EditingNow()
-        {
-            if(dashboard.AccountGrid.IsKeyboardFocusWithin&&!dashboard.AccountGrid.IsReadOnly&&System.Windows.Input.Keyboard.FocusedElement is TextBox)return true;
-            if(dashboard.RiskGrid.IsKeyboardFocusWithin&&!dashboard.RiskGrid.IsReadOnly&&System.Windows.Input.Keyboard.FocusedElement is TextBox)return true;
-            return false;
-        }
+        bool EditingNow(){return modal||dashboard.StartPending||dashboard.Rows.Any(r=>r.HasDraftError);}
         void SyncAccounts()
         {
             var diff=AccountSync.Diff(syncNames,CurrentAccountNames());
@@ -5863,12 +6327,7 @@ stateChanged(attached,"GUARDED PAUSE — no new entries; existing lifecycle + ne
         {
             try{SyncAccounts();}catch(Exception ex){Log("Account sync error: "+LogExport.Detail(ex));}
             if(engine.Attached||engine.PendingFlatten)engine.Poll();
-            dashboard.Session=engine.Snapshot;
-            if(dashboard.Session.Generation==engine.SessionGeneration)
-            {
-                dashboard.StatusText.Text=Lang.T(dashboard.Session.State.ToString());
-                foreach(var row in dashboard.Rows)row.FlattenPending=engine.RequiresReconciliation(row.Name);
-            }
+            ApplySnapshot(false);
             PollCashBalances(dashboard.Rows,
                 r=>r.Account!=null&&CopierEngine.Listable(r.Account),
                 r=>{var a=r.Account;r.Currency=a.Denomination.ToString();return a.Get(AccountItem.CashValue,a.Denomination);});
@@ -5887,20 +6346,18 @@ stateChanged(attached,"GUARDED PAUSE — no new entries; existing lifecycle + ne
                 dashboard.UpdateCards();
             }
             if(engine.Attached&&!engine.DryRun&&++persistTicks>=30){persistTicks=0;Persist();}
-            dashboard.ShowResume(engine.CanResume);
-            {var lr=dashboard.Rows.FirstOrDefault(r=>r.Role=="Leader");int lp=lr==null?0:lr.Position;dashboard.ShowRefollow(engine.Attached?dashboard.Rows.Count(r=>r.Role!="Leader"&&Refollow.Eligible(r.ExitClosed,r.Enabled||r.FollowPending,r.Latch.Locked,r.Paused,r.Connection=="Connected",r.Position)):0);}
             string day=RiskPolicy.TradingDay(DateTime.UtcNow,zone,resetHour);
             if(lastDay.Length==0){lastDay=day;return;}if(day!=lastDay){lastDay=day;if(boundaryMode==BoundaryMode.Notify)Log("Trading-day boundary "+zone+" "+resetHour+":00 (DST aware). Notice only: entries NOT paused. Baseline / latch NOT auto-reset.");else{engine.GuardedPause();Log("Trading-day boundary "+zone+" "+resetHour+":00 (DST aware). New entries paused. Baseline / latch NOT auto-reset. Confirm new baseline and unlock while flat.");}Persist();}
         }
         public bool CanClose() {try{return engine.CanClose();}catch{return false;}}
         protected override string GetHeaderPart(string variable) {return "Dashboard";}
-        protected override void Save(XElement element) {element.Add(Export());Persist();}
+        protected override void Save(XElement element) {string error;if(TryCommitAndPersist(out error))element.Add(Export());else Log(error);}
         protected override void Restore(XElement element)
         {
             try{var x=element.Element("KINFX");if(x==null)return;string id=(string)x.Attribute("id");Guid g;if(Guid.TryParseExact(id,"N",out g))instanceId=id;ApplyXml(x);
                 // Disk latch is newer than workspace in many restart scenarios. Merge locks conservatively.
                 if(File.Exists(SettingsPath))foreach(var disk in SettingsStore.FromXml(XElement.Load(SettingsPath)))if(disk.Latch.Locked){SavedAccount item;if(saved.TryGetValue(disk.Name,out item))item.Latch=disk.Latch;else saved[disk.Name]=disk;}
-                dashboard.Rows.Clear();Refresh();}
+                dashboard.Rows.Clear();ShowSettings();Refresh();}
             catch(Exception ex){settingsCorrupt=true;Log("Restore failed — Start blocked: "+LogExport.Reason(ex));}
         }
         public override void Cleanup() {if(cleaned)return;timer.Stop();closing=true;Persist();engine.Dispose();FlushDailyFile();cleaned=true;base.Cleanup();}

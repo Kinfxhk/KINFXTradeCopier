@@ -82,6 +82,19 @@ class RunnerTests(unittest.TestCase):
         independent = (ROOT / 'tests/EngineIndependentReview.cs').read_text(encoding='utf-8')
         self.assertIn('StandardBuildAllowsAllConnectedProviders', m.case_names(independent))
 
+    def test_ui_requires_complete_nonempty_manifest_and_successful_host(self):
+        m = tooling()
+        expected = ['BulkUiTests.One', 'UiTestsWp1.Two']
+        ok = 'PASS BulkUiTests.One\nPASS UiTestsWp1.Two\nTOTAL pass=2 fail=0\n'
+        self.assertEqual(2, len(m.ui_results(ok, expected, 0)))
+        failed = ok.replace('PASS UiTests', 'FAIL UiTests').replace('2 fail=0', '1 fail=1')
+        self.assertEqual('FAIL', m.ui_results(failed, expected, 1)[1]['status'])
+        for output, cases, code in [(ok, expected, 124), (ok, expected, 2), (failed, expected, 0),
+                                    (ok, expected[::-1], 0), ('TOTAL pass=0 fail=0', [], 0),
+                                    (ok.split('TOTAL')[0], expected, 0)]:
+            with self.assertRaises(ValueError):
+                m.ui_results(output, cases, code)
+
     def test_failed_process_is_not_always_an_engine_assertion(self):
         m = tooling()
         self.assertTrue(hasattr(m, 'runtime_status'), 'runtime crash classification missing')
@@ -99,7 +112,7 @@ class RunnerTests(unittest.TestCase):
     def test_cli_modes_and_unique_output_contract(self):
         m = tooling()
         self.assertTrue(hasattr(m, 'parser'), 'entrypoint is missing')
-        for mode in ('verify', 'pure', 'engine', 'independent', 'compile'):
+        for mode in ('verify', 'pure', 'engine', 'independent', 'compile', 'ui', 'tour'):
             self.assertEqual(mode, m.parser().parse_args([mode]).mode)
         import contextlib
         import io

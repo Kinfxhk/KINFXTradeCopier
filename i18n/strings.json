@@ -259,15 +259,15 @@
  },
  {
   "en": "Tgt",
-  "zh": "Tgt",
-  "ja": "Tgt",
-  "ko": "Tgt"
+  "zh": "目標",
+  "ja": "目標",
+  "ko": "목표"
  },
  {
   "en": "DLL",
-  "zh": "DLL",
-  "ja": "DLL",
-  "ko": "DLL"
+  "zh": "每日虧損上限",
+  "ja": "日次損失上限",
+  "ko": "일일 손실 한도"
  },
  {
   "en": "Qty",
@@ -632,7 +632,7 @@
  {
   "en": "Status",
   "zh": "狀態",
-  "ja": "ステータス",
+  "ja": "状態",
   "ko": "상태"
  },
  {
@@ -763,21 +763,21 @@
  },
  {
   "en": "Start refused: select unlocked, valid followers.",
-  "zh": "已拒絕開始：請選取未鎖定且有效的跟單帳戶。",
-  "ja": "開始を拒否: ロックされていない有効なフォロワーを選択してください。",
-  "ko": "시작 거부: 잠기지 않은 유효한 팔로워를 선택하세요."
+  "zh": "請選擇未鎖定且設定有效的跟單帳戶。",
+  "ja": "ロックされていない有効なフォロワーを選択してください。",
+  "ko": "잠금이 해제된 유효한 팔로워 계좌를 선택하세요."
  },
  {
   "en": "Start refused: all selected accounts must be connected.",
-  "zh": "已拒絕開始：所有已選帳戶都必須已連線。",
-  "ja": "開始を拒否: 選択したすべての口座が接続されている必要があります。",
-  "ko": "시작 거부: 선택한 모든 계좌가 연결되어 있어야 합니다."
+  "zh": "所有所選帳戶均須已連線。",
+  "ja": "選択した全口座を接続してください。",
+  "ko": "선택한 모든 계좌가 연결되어 있어야 합니다."
  },
  {
   "en": "Start refused: another copier window owns one of these accounts.",
-  "zh": "已拒絕開始：另一個跟單視窗正在管理其中一個帳戶。",
-  "ja": "開始を拒否: 別のコピーウィンドウがこれらの口座の1つを管理しています。",
-  "ko": "시작 거부: 다른 복사 창이 이 계좌 중 하나를 관리하고 있습니다."
+  "zh": "另一個跟單視窗正在管理其中一個帳戶。",
+  "ja": "別のコピー画面が対象口座を管理しています。",
+  "ko": "다른 복사 창에서 선택한 계좌 중 하나를 관리하고 있습니다."
  },
  {
   "en": "Start superseded by guard",
@@ -1129,9 +1129,9 @@
  },
  {
   "en": "Stop flat before risk edits. Active engine uses immutable settings snapshots.",
-  "zh": "請先於持倉歸零後停止，再編輯風控。運行中的引擎使用不可變的設定快照。",
-  "ja": "リスク編集の前にフラット後に停止してください。稼働中のエンジンは不変の設定スナップショットを使用します。",
-  "ko": "리스크 편집 전에 청산 후 중지하십시오. 실행 중인 엔진은 변경 불가능한 설정 스냅샷을 사용합니다."
+  "zh": "請在平倉後停止跟單，再修改風控設定。運行期間使用已固定的設定。",
+  "ja": "決済して停止した後にリスク設定を変更してください。稼働中の設定は固定されています。",
+  "ko": "청산 후 복사를 중지한 다음 위험 설정을 수정하세요. 실행 중에는 설정이 고정됩니다."
  },
  {
   "en": "Flat: no account.",
@@ -1599,7 +1599,7 @@
   "en": "On",
   "zh": "開",
   "ja": "オン",
-  "ko": "켜짐"
+  "ko": "켬"
  },
  {
   "en": "Follower",
@@ -1801,9 +1801,9 @@
  },
  {
   "en": "{0}: flatten abandonment refused — exposure evidence unresolved",
-  "zh": "{0}：拒絕放棄平倉 — 風險部位證據尚未解決",
-  "ja": "{0}: 全決済の中止を拒否 — エクスポージャーの証拠が未解決",
-  "ko": "{0}: 청산 포기 거부됨 — 익스포저 증거 미해결"
+  "zh": "{0}：持倉證據尚未核實，無法放棄平倉請求。",
+  "ja": "{0}：建玉が未確認のため決済要求を放棄できません。",
+  "ko": "{0} 포지션이 확인되지 않아 청산 요청을 포기할 수 없습니다."
  },
  {
   "en": "DURABLE LATCH WRITE FAILED: {0} / {1}. Entries paused; do not restart until reviewed.",
@@ -1843,9 +1843,9 @@
  },
  {
   "en": "Invalid baseline telemetry: {0}",
-  "zh": "基準值遙測資料無效：{0}",
-  "ja": "ベースラインのテレメトリが無効：{0}",
-  "ko": "잘못된 기준값 텔레메트리: {0}"
+  "zh": "基準數據無效：{0}",
+  "ja": "基準値のデータが無効です。{0}",
+  "ko": "기준값 데이터가 유효하지 않습니다. {0}"
  },
  {
   "en": "{0}: Follow refused — account outside managed session; stop flat and select scope again.",
@@ -2139,7 +2139,7 @@
   "en": "Risk",
   "zh": "風控",
   "ja": "リスク",
-  "ko": "리스크"
+  "ko": "위험"
  },
  {
   "en": "Logs",
@@ -2341,9 +2341,9 @@
  },
  {
   "en": "Settings NOT saved: {0}",
-  "zh": "設定未儲存：{0}",
-  "ja": "設定は保存されていません：{0}",
-  "ko": "설정이 저장되지 않았습니다: {0}"
+  "zh": "未能儲存設定：{0}",
+  "ja": "設定を保存できませんでした。{0}",
+  "ko": "설정을 저장하지 못했습니다. {0}"
  },
  {
   "en": "Dry run is ON: nothing will be sent.",
@@ -2698,5 +2698,1901 @@
   "zh": "已關閉確認：{0}（解鎖仍需確認）",
   "ja": "確認をオフにしました：{0}（ロック解除には確認が必要です）",
   "ko": "확인 해제: {0} (잠금 해제 시 확인 필요)"
+ },
+ {
+  "en": "Micro Nasdaq-100",
+  "zh": "微型納斯達克100",
+  "ja": "マイクロ Nasdaq-100",
+  "ko": "마이크로 나스닥100"
+ },
+ {
+  "en": "Nasdaq-100",
+  "zh": "納斯達克100",
+  "ja": "Nasdaq-100",
+  "ko": "나스닥100"
+ },
+ {
+  "en": "Micro S&P 500",
+  "zh": "微型標普500",
+  "ja": "マイクロ S&P 500",
+  "ko": "마이크로 S&P 500"
+ },
+ {
+  "en": "S&P 500",
+  "zh": "標普500",
+  "ja": "S&P 500",
+  "ko": "S&P 500"
+ },
+ {
+  "en": "Micro Dow",
+  "zh": "微型道瓊",
+  "ja": "マイクロダウ",
+  "ko": "마이크로 다우"
+ },
+ {
+  "en": "Dow",
+  "zh": "道瓊",
+  "ja": "ダウ",
+  "ko": "다우"
+ },
+ {
+  "en": "Micro Russell 2000",
+  "zh": "微型羅素2000",
+  "ja": "マイクロ Russell 2000",
+  "ko": "마이크로 러셀 2000"
+ },
+ {
+  "en": "Russell 2000",
+  "zh": "羅素2000",
+  "ja": "Russell 2000",
+  "ko": "러셀 2000"
+ },
+ {
+  "en": "Micro Gold",
+  "zh": "微型黃金",
+  "ja": "マイクロゴールド",
+  "ko": "마이크로 골드"
+ },
+ {
+  "en": "Gold",
+  "zh": "黃金",
+  "ja": "ゴールド",
+  "ko": "골드"
+ },
+ {
+  "en": "Micro Silver",
+  "zh": "微型白銀",
+  "ja": "マイクロシルバー",
+  "ko": "마이크로 실버"
+ },
+ {
+  "en": "Silver",
+  "zh": "白銀",
+  "ja": "シルバー",
+  "ko": "실버"
+ },
+ {
+  "en": "Micro Crude Oil",
+  "zh": "微型原油",
+  "ja": "マイクロ原油",
+  "ko": "마이크로 원유"
+ },
+ {
+  "en": "Crude Oil",
+  "zh": "原油",
+  "ja": "原油",
+  "ko": "원유"
+ },
+ {
+  "en": "Equity index",
+  "zh": "股指",
+  "ja": "株価指数",
+  "ko": "주가지수"
+ },
+ {
+  "en": "Metals",
+  "zh": "金屬",
+  "ja": "金属",
+  "ko": "금속"
+ },
+ {
+  "en": "Energy",
+  "zh": "能源",
+  "ja": "エネルギー",
+  "ko": "에너지"
+ },
+ {
+  "en": "Recent",
+  "zh": "最近使用",
+  "ja": "最近",
+  "ko": "최근"
+ },
+ {
+  "en": "choose month",
+  "zh": "選擇月份",
+  "ja": "月を選択",
+  "ko": "월 선택"
+ },
+ {
+  "en": "Stopped",
+  "zh": "已停止",
+  "ja": "停止中",
+  "ko": "중지됨"
+ },
+ {
+  "en": "Pause new entries",
+  "zh": "暫停新進場",
+  "ja": "新規エントリーを一時停止",
+  "ko": "신규 진입 일시정지"
+ },
+ {
+  "en": "Front contract is now {0}",
+  "zh": "目前近月合約是 {0}",
+  "ja": "現在の限月は {0} です",
+  "ko": "현재 근월물은 {0}"
+ },
+ {
+  "en": "Use {0}",
+  "zh": "使用 {0}",
+  "ja": "{0} を使用",
+  "ko": "{0} 사용"
+ },
+ {
+  "en": "Contract roll date estimated for {0}; check NinjaTrader's Instrument Manager.",
+  "zh": "合約換月日期為 {0} 之估計值；請在 NinjaTrader 的 Instrument Manager 中確認。",
+  "ja": "{0} の限月ロール日は推定値です。NinjaTrader の Instrument Manager で確認してください。",
+  "ko": "{0}의 롤오버 날짜는 추정값입니다. NinjaTrader의 Instrument Manager에서 확인하세요."
+ },
+ {
+  "en": "NinjaTrader {0} is not the tested version ({1}). It may still work; report problems.",
+  "zh": "NinjaTrader {0} 不是已測試版本（{1}）。可能仍可運作；如有問題請回報。",
+  "ja": "NinjaTrader {0} はテスト済みバージョン（{1}）ではありません。動作する可能性はありますが、問題があれば報告してください。",
+  "ko": "NinjaTrader {0}은(는) 테스트된 버전({1})이 아닙니다. 작동할 수 있지만 문제가 있으면 보고해 주세요."
+ },
+ {
+  "en": "Dry run: on",
+  "zh": "試運行：開",
+  "ja": "ドライラン：オン",
+  "ko": "드라이런: 켜짐"
+ },
+ {
+  "en": "Dry run: off",
+  "zh": "試運行：關",
+  "ja": "ドライラン：オフ",
+  "ko": "드라이런: 꺼짐"
+ },
+ {
+  "en": "Instrument picker",
+  "zh": "商品選擇器",
+  "ja": "銘柄ピッカー",
+  "ko": "종목 선택기"
+ },
+ {
+  "en": "Switch the instrument to the current front contract",
+  "zh": "將商品切換至目前近月合約",
+  "ja": "銘柄を現在の限月に切り替える",
+  "ko": "종목을 현재 근월물로 전환"
+ },
+ {
+  "en": "Monitor",
+  "zh": "監察",
+  "ja": "モニター",
+  "ko": "모니터"
+ },
+ {
+  "en": "Locked accounts",
+  "zh": "已鎖定帳戶",
+  "ja": "ロック中の口座",
+  "ko": "잠긴 계좌"
+ },
+ {
+  "en": "Unprotected lots",
+  "zh": "無保護手數",
+  "ja": "保護されていないロット",
+  "ko": "미보호 로트"
+ },
+ {
+  "en": "Today P/L",
+  "zh": "今日盈虧",
+  "ja": "本日の損益",
+  "ko": "오늘 손익"
+ },
+ {
+  "en": "Group by firm",
+  "zh": "依公司分組",
+  "ja": "会社でグループ化",
+  "ko": "회사별 그룹"
+ },
+ {
+  "en": "Flatten selected",
+  "zh": "平倉所選",
+  "ja": "選択項目を全決済",
+  "ko": "선택 항목 청산"
+ },
+ {
+  "en": "Flatten all",
+  "zh": "全部平倉",
+  "ja": "すべて全決済",
+  "ko": "모두 청산"
+ },
+ {
+  "en": "This session",
+  "zh": "本次工作階段",
+  "ja": "このセッション",
+  "ko": "이번 세션"
+ },
+ {
+  "en": "Bulk edit (highlighted follower accounts · only while stopped)",
+  "zh": "批次編輯（已選取的跟單帳戶 · 僅限停止時）",
+  "ja": "一括編集（選択中のフォロワー口座 · 停止中のみ）",
+  "ko": "일괄 편집 (선택한 팔로워 계좌 · 정지 중에만)"
+ },
+ {
+  "en": "ATM exit mirroring",
+  "zh": "ATM 出場單鏡像",
+  "ja": "ATM 決済注文ミラーリング",
+  "ko": "ATM 청산 주문 미러링"
+ },
+ {
+  "en": "Flat at limit",
+  "zh": "達限平倉",
+  "ja": "上限で全決済",
+  "ko": "한도 도달 시 청산"
+ },
+ {
+  "en": "On divergence",
+  "zh": "分歧時",
+  "ja": "ダイバージェンス時",
+  "ko": "다이버전스 시"
+ },
+ {
+  "en": "Notify",
+  "zh": "通知",
+  "ja": "通知",
+  "ko": "알림"
+ },
+ {
+  "en": "Flatten once",
+  "zh": "平倉一次",
+  "ja": "一度だけ全決済",
+  "ko": "1회 청산"
+ },
+ {
+  "en": "Max is still 1: a leader order larger than this is skipped entirely",
+  "zh": "最大手數仍為 1：主帳戶下單手數大於此值時，該筆會被完全略過",
+  "ja": "最大数量が 1 のまま：リーダーの注文数量がこれを超えると、その注文は完全にスキップされます",
+  "ko": "최대 수량이 1인 상태: 리더 주문 수량이 이보다 크면 해당 주문이 완전히 건너뜁니다"
+ },
+ {
+  "en": "… and {0} more",
+  "zh": "… 另有 {0} 項",
+  "ja": "… ほか {0} 件",
+  "ko": "… 외 {0}개"
+ },
+ {
+  "en": "Which setting to change on highlighted accounts",
+  "zh": "要變更已選取帳戶的哪項設定",
+  "ja": "選択中の口座で変更する設定",
+  "ko": "선택한 계좌에서 변경할 설정"
+ },
+ {
+  "en": "Value for the highlighted accounts",
+  "zh": "已選取帳戶的值",
+  "ja": "選択中の口座に対する値",
+  "ko": "선택한 계좌의 값"
+ },
+ {
+  "en": "Apply the chosen setting to the highlighted follower accounts",
+  "zh": "將所選設定套用至已選取的跟單帳戶",
+  "ja": "選択した設定を選択中のフォロワー口座に適用",
+  "ko": "선택한 설정을 선택한 팔로워 계좌에 적용"
+ },
+ {
+  "en": "Max contracts",
+  "zh": "手數上限",
+  "ja": "最大枚数",
+  "ko": "최대 계약 수"
+ },
+ {
+  "en": "Ratio for the highlighted accounts · plain positive number like 1 or 0.5",
+  "zh": "已選取帳戶的比例 · 正數，例如 1 或 0.5",
+  "ja": "選択中の口座の比率 · 1 や 0.5 などの正の数",
+  "ko": "선택한 계좌의 비율 · 1 또는 0.5 같은 양수"
+ },
+ {
+  "en": "Max contracts for the highlighted accounts · whole number >= 1",
+  "zh": "已選取帳戶的手數上限 · 整數，至少 1",
+  "ja": "選択中の口座の最大枚数 · 1 以上の整数",
+  "ko": "선택한 계좌의 최대 계약 수 · 1 이상의 정수"
+ },
+ {
+  "en": "Email alerts (through NinjaTrader's email share service)",
+  "zh": "電郵提醒（經 NinjaTrader 電郵分享服務）",
+  "ja": "メール通知（NinjaTrader のメール共有サービス経由）",
+  "ko": "이메일 알림 (NinjaTrader 이메일 공유 서비스 사용)"
+ },
+ {
+  "en": "Send alerts to this address · empty = off",
+  "zh": "提醒寄往此地址 · 留空 = 關閉",
+  "ja": "この宛先に通知 · 空欄 = オフ",
+  "ko": "이 주소로 알림 · 비워 두면 끔"
+ },
+ {
+  "en": "Alert email address",
+  "zh": "提醒電郵地址",
+  "ja": "通知メールアドレス",
+  "ko": "알림 이메일 주소"
+ },
+ {
+  "en": "To",
+  "zh": "收件人",
+  "ja": "宛先",
+  "ko": "받는 사람"
+ },
+ {
+  "en": "Account locked",
+  "zh": "帳戶已鎖定",
+  "ja": "口座ロック",
+  "ko": "계좌 잠김"
+ },
+ {
+  "en": "Errors",
+  "zh": "錯誤",
+  "ja": "エラー",
+  "ko": "오류"
+ },
+ {
+  "en": "Target / daily loss hit",
+  "zh": "達到目標／每日虧損",
+  "ja": "目標／日次損失に到達",
+  "ko": "목표/일일 손실 도달"
+ },
+ {
+  "en": "Leader disconnected",
+  "zh": "主帳戶斷線",
+  "ja": "リーダー切断",
+  "ko": "리더 연결 끊김"
+ },
+ {
+  "en": "Email alert",
+  "zh": "電郵提醒",
+  "ja": "メール通知",
+  "ko": "이메일 알림"
+ },
+ {
+  "en": "Save",
+  "zh": "儲存",
+  "ja": "保存",
+  "ko": "저장"
+ },
+ {
+  "en": "Save the email alert settings",
+  "zh": "儲存電郵提醒設定",
+  "ja": "メール通知の設定を保存",
+  "ko": "이메일 알림 설정 저장"
+ },
+ {
+  "en": "Send test",
+  "zh": "寄出測試",
+  "ja": "テスト送信",
+  "ko": "테스트 보내기"
+ },
+ {
+  "en": "Send one test mail now through NinjaTrader's default email share service",
+  "zh": "立即經 NinjaTrader 預設電郵分享服務寄出一封測試郵件",
+  "ja": "NinjaTrader の既定メール共有サービスで今すぐテストメールを 1 通送信",
+  "ko": "NinjaTrader 기본 이메일 공유 서비스로 지금 테스트 메일 1통 보내기"
+ },
+ {
+  "en": "Set up an email share service in NinjaTrader: Tools > Options > General > Share services. KINFX stores no password. Alerts never place, change or cancel orders.",
+  "zh": "請先在 NinjaTrader 設定電郵分享服務：Tools > Options > General > Share services。KINFX 不儲存任何密碼。提醒絕不會下單、改單或取消委託。",
+  "ja": "NinjaTrader でメール共有サービスを設定してください：Tools > Options > General > Share services。KINFX はパスワードを保存しません。通知が注文の発注・変更・取消を行うことはありません。",
+  "ko": "NinjaTrader에서 이메일 공유 서비스를 설정하세요: Tools > Options > General > Share services. KINFX는 비밀번호를 저장하지 않습니다. 알림은 주문을 내거나 변경하거나 취소하지 않습니다."
+ },
+ {
+  "en": "Not saved: enter one plain email address like name@example.com",
+  "zh": "未儲存：請輸入一個電郵地址，例如 name@example.com",
+  "ja": "保存されていません：name@example.com のようなメールアドレスを 1 つ入力してください",
+  "ko": "저장 안 됨: name@example.com 같은 이메일 주소를 하나 입력하세요"
+ },
+ {
+  "en": "Saved. Alerts are on.",
+  "zh": "已儲存。提醒已開啟。",
+  "ja": "保存しました。通知はオンです。",
+  "ko": "저장됨. 알림이 켜져 있습니다."
+ },
+ {
+  "en": "Saved. Alerts are off.",
+  "zh": "已儲存。提醒已關閉。",
+  "ja": "保存しました。通知はオフです。",
+  "ko": "저장됨. 알림이 꺼져 있습니다."
+ },
+ {
+  "en": "Enter one plain email address like name@example.com first.",
+  "zh": "請先輸入一個電郵地址，例如 name@example.com。",
+  "ja": "先に name@example.com のようなメールアドレスを 1 つ入力してください。",
+  "ko": "먼저 name@example.com 같은 이메일 주소를 하나 입력하세요."
+ },
+ {
+  "en": "Test handed to NinjaTrader. Check your inbox; if nothing arrives, check Tools > Options > General > Share services.",
+  "zh": "測試已交給 NinjaTrader。請查看收件匣；如未收到，請檢查 Tools > Options > General > Share services。",
+  "ja": "テストを NinjaTrader に渡しました。受信箱を確認してください。届かない場合は Tools > Options > General > Share services を確認してください。",
+  "ko": "테스트를 NinjaTrader에 넘겼습니다. 받은편지함을 확인하세요. 오지 않으면 Tools > Options > General > Share services를 확인하세요."
+ },
+ {
+  "en": "Email not sent: ",
+  "zh": "電郵未寄出：",
+  "ja": "メール未送信：",
+  "ko": "이메일 미발송: "
+ },
+ {
+  "en": "Email alerts on: {0}",
+  "zh": "電郵提醒已開啟：{0}",
+  "ja": "メール通知オン：{0}",
+  "ko": "이메일 알림 켜짐: {0}"
+ },
+ {
+  "en": "Email alerts off.",
+  "zh": "電郵提醒已關閉。",
+  "ja": "メール通知オフ。",
+  "ko": "이메일 알림 꺼짐."
+ },
+ {
+  "en": "Email test handed to NinjaTrader for {0}; check the inbox and NinjaTrader's log.",
+  "zh": "測試電郵已交給 NinjaTrader（{0}）；請查看收件匣及 NinjaTrader 日誌。",
+  "ja": "テストメールを NinjaTrader に渡しました（{0}）。受信箱と NinjaTrader のログを確認してください。",
+  "ko": "테스트 메일을 NinjaTrader에 넘겼습니다 ({0}). 받은편지함과 NinjaTrader 로그를 확인하세요."
+ },
+ {
+  "en": "Email alert not sent (blocked by NinjaTrader share service): {0}",
+  "zh": "電郵提醒未寄出（NinjaTrader 分享服務拒絕）：{0}",
+  "ja": "メール通知未送信（NinjaTrader 共有サービスが拒否）：{0}",
+  "ko": "이메일 알림 미발송 (NinjaTrader 공유 서비스 거부): {0}"
+ },
+ {
+  "en": "Resume new entries",
+  "zh": "恢復新進場",
+  "ja": "新規エントリーを再開",
+  "ko": "신규 진입 재개"
+ },
+ {
+  "en": "Resume new entries after a pause · entries the leader opened while paused are NOT copied",
+  "zh": "暫停後恢復新進場 · 暫停期間主帳戶的進場不會補跟",
+  "ja": "一時停止後に新規エントリーを再開 · 停止中のリーダーのエントリーはコピーされません",
+  "ko": "일시정지 후 신규 진입 재개 · 일시정지 중 리더 진입은 복사되지 않음"
+ },
+ {
+  "en": "Re-follow closed accounts",
+  "zh": "重新跟隨已平倉帳戶",
+  "ja": "決済済み口座を再フォロー",
+  "ko": "청산된 계좌 다시 팔로우"
+ },
+ {
+  "en": "Re-follow closed accounts ({0})",
+  "zh": "重新跟隨已平倉帳戶（{0}）",
+  "ja": "決済済み口座を再フォロー（{0}）",
+  "ko": "청산된 계좌 다시 팔로우 ({0})"
+ },
+ {
+  "en": "Tick again every follower that closed after a copied exit and is flat, connected and unlocked. Only LATER new entries are copied; nothing is caught up.",
+  "zh": "重新勾選所有因跟隨出場而平倉、且無持倉、已連線、未鎖定的跟單帳戶。只會跟隨之後的新進場，不會補單。",
+  "ja": "コピーした決済で決済済みとなり、ノーポジション・接続中・未ロックのフォロワーを再度チェックします。以後の新規エントリーのみコピーし、追いかけ注文はしません。",
+  "ko": "복사된 청산으로 청산되었고 포지션 없음·연결됨·잠금 해제된 팔로워를 다시 체크합니다. 이후 신규 진입만 복사하며 따라잡기 주문은 없습니다."
+ },
+ {
+  "en": "Auto re-follow",
+  "zh": "自動重新跟隨",
+  "ja": "自動再フォロー",
+  "ko": "자동 다시 팔로우"
+ },
+ {
+  "en": "Auto re-follow: after this account's copied exit completes and the leader is flat, tick it again automatically. Only later new entries are copied. Off = re-tick by hand.",
+  "zh": "自動重新跟隨：此帳戶的跟隨出場完成且主帳戶已無持倉後，自動重新勾選。只會跟隨之後的新進場。關閉 = 手動重新勾選。",
+  "ja": "自動再フォロー：この口座のコピー決済が完了し、リーダーがノーポジションになったら自動で再チェックします。以後の新規エントリーのみコピー。オフ = 手動で再チェック。",
+  "ko": "자동 다시 팔로우: 이 계좌의 복사 청산이 끝나고 리더 포지션이 없으면 자동으로 다시 체크합니다. 이후 신규 진입만 복사. 끔 = 직접 다시 체크."
+ },
+ {
+  "en": "Resume NEW entries?\n\nEntries the leader opened while paused are NOT copied (no catch-up); only later new entries are. Locked or unticked followers stay as they are.",
+  "zh": "要恢復新進場嗎？\n\n暫停期間主帳戶的進場不會補跟；只會跟隨之後的新進場。已鎖定或未勾選的跟單帳戶維持不變。",
+  "ja": "新規エントリーを再開しますか？\n\n停止中のリーダーのエントリーはコピーしません（追いかけなし）。以後の新規エントリーのみコピーします。ロック中・未チェックのフォロワーはそのままです。",
+  "ko": "신규 진입을 재개할까요?\n\n일시정지 중 리더 진입은 복사하지 않습니다(따라잡기 없음). 이후 신규 진입만 복사합니다. 잠긴 계좌나 체크 해제된 팔로워는 그대로입니다."
+ },
+ {
+  "en": "Resume cancelled; still paused.",
+  "zh": "已取消恢復；仍然暫停。",
+  "ja": "再開を取り消しました。一時停止のままです。",
+  "ko": "재개 취소됨. 계속 일시정지 상태입니다."
+ },
+ {
+  "en": "Re-follow: no closed account is flat, connected and unlocked.",
+  "zh": "重新跟隨：沒有無持倉、已連線且未鎖定的已平倉帳戶。",
+  "ja": "再フォロー：ノーポジション・接続中・未ロックの決済済み口座はありません。",
+  "ko": "다시 팔로우: 포지션 없음·연결됨·잠금 해제된 청산 계좌가 없습니다."
+ },
+ {
+  "en": "Tick {0} closed account(s) again?\n{1}\n\nOnly LATER new entries are copied; nothing is caught up. Each account is checked again (flat, connected, unlocked).",
+  "zh": "要重新勾選 {0} 個已平倉帳戶嗎？\n{1}\n\n只會跟隨之後的新進場，不會補單。每個帳戶會再檢查一次（無持倉、已連線、未鎖定）。",
+  "ja": "決済済み口座 {0} 件を再チェックしますか？\n{1}\n\n以後の新規エントリーのみコピーし、追いかけ注文はしません。各口座を再確認します（ノーポジション・接続中・未ロック）。",
+  "ko": "청산된 계좌 {0}개를 다시 체크할까요?\n{1}\n\n이후 신규 진입만 복사하며 따라잡기 주문은 없습니다. 각 계좌를 다시 확인합니다(포지션 없음·연결됨·잠금 해제)."
+ },
+ {
+  "en": "Re-follow cancelled; nothing changed.",
+  "zh": "已取消重新跟隨；沒有任何變更。",
+  "ja": "再フォローを取り消しました。変更はありません。",
+  "ko": "다시 팔로우 취소됨. 변경 사항 없음."
+ },
+ {
+  "en": "Re-follow: {0} — only later new entries are copied.",
+  "zh": "重新跟隨：{0} — 只會跟隨之後的新進場。",
+  "ja": "再フォロー：{0} — 以後の新規エントリーのみコピー。",
+  "ko": "다시 팔로우: {0} — 이후 신규 진입만 복사."
+ },
+ {
+  "en": "Auto re-follow: {0} — only later new entries are copied.",
+  "zh": "自動重新跟隨：{0} — 只會跟隨之後的新進場。",
+  "ja": "自動再フォロー：{0} — 以後の新規エントリーのみコピー。",
+  "ko": "자동 다시 팔로우: {0} — 이후 신규 진입만 복사."
+ },
+ {
+  "en": "Auto re-follow error: {0}",
+  "zh": "自動重新跟隨錯誤：{0}",
+  "ja": "自動再フォローエラー：{0}",
+  "ko": "자동 다시 팔로우 오류: {0}"
+ },
+ {
+  "en": "Pause new entries at the boundary (off = notice only)",
+  "zh": "於交易日分界暫停新進場（關閉 = 只作提示）",
+  "ja": "境界で新規エントリーを一時停止（オフ = 通知のみ）",
+  "ko": "경계 시각에 신규 진입 일시정지 (끔 = 알림만)"
+ },
+ {
+  "en": "Trading-day boundary {0} {1}:00 (DST aware). Notice only: entries NOT paused. Baseline / latch NOT auto-reset.",
+  "zh": "交易日界線 {0} {1}:00（已考慮夏令時間）。只作提示：新進場未暫停。基準與鎖定不會自動重設。",
+  "ja": "取引日の境界 {0} {1}:00（夏時間対応）。通知のみ：新規エントリーは停止していません。基準値・ロックは自動リセットされません。",
+  "ko": "거래일 경계 {0} {1}:00 (서머타임 반영). 알림만: 신규 진입은 일시정지되지 않았습니다. 기준값/잠금은 자동 초기화되지 않습니다."
+ },
+ {
+  "en": "Resumed NEW entries. Leader entries seen while paused are NOT copied; only later new entries are. Locked or unticked followers stay as they are.",
+  "zh": "已恢復新進場。暫停期間主帳戶的進場不會補跟；只會跟隨之後的新進場。已鎖定或未勾選的跟單帳戶維持不變。",
+  "ja": "新規エントリーを再開しました。停止中のリーダーのエントリーはコピーしません。以後の新規エントリーのみコピーします。ロック中・未チェックのフォロワーはそのままです。",
+  "ko": "신규 진입을 재개했습니다. 일시정지 중 리더 진입은 복사하지 않고 이후 신규 진입만 복사합니다. 잠긴 계좌나 체크 해제된 팔로워는 그대로입니다."
+ },
+ {
+  "en": "Resume refused: {0}.",
+  "zh": "拒絕恢復：{0}。",
+  "ja": "再開を拒否：{0}。",
+  "ko": "재개 거부: {0}."
+ },
+ {
+  "en": "no managed session",
+  "zh": "沒有管理中的工作階段",
+  "ja": "管理中のセッションがありません",
+  "ko": "관리 중인 세션 없음"
+ },
+ {
+  "en": "entries are already on",
+  "zh": "新進場已經開啟",
+  "ja": "新規エントリーはすでにオンです",
+  "ko": "신규 진입이 이미 켜져 있음"
+ },
+ {
+  "en": "entries were stopped by a safety block, not by a pause; Stop when flat, then Start",
+  "zh": "新進場是被安全封鎖停止，不是暫停；請在無持倉時停止，再重新開始",
+  "ja": "新規エントリーは一時停止ではなく安全ブロックで停止しました。ノーポジションで停止してから開始してください",
+  "ko": "신규 진입은 일시정지가 아닌 안전 차단으로 중지되었습니다. 포지션이 없을 때 중지 후 다시 시작하세요"
+ },
+ {
+  "en": "flatten / unresolved execution evidence / persistence failure",
+  "zh": "平倉中／未解決的成交紀錄／儲存失敗",
+  "ja": "決済中／未解決の約定記録／保存失敗",
+  "ko": "청산 중/미해결 체결 기록/저장 실패"
+ },
+ {
+  "en": "leader disconnected",
+  "zh": "主帳戶已斷線",
+  "ja": "リーダー切断",
+  "ko": "리더 연결 끊김"
+ },
+ {
+  "en": "session history bound reached",
+  "zh": "工作階段紀錄已達上限",
+  "ja": "セッション履歴の上限に到達",
+  "ko": "세션 기록 한도 도달"
+ },
+ {
+  "en": "a follower has an unresolved provider fault or flatten",
+  "zh": "有跟單帳戶的券商錯誤或平倉尚未解決",
+  "ja": "フォロワーに未解決のプロバイダー障害または決済があります",
+  "ko": "팔로워에 미해결 공급자 오류 또는 청산이 있음"
+ },
+ {
+  "en": "Resume refused: entries were stopped by a safety block, not by a pause; Stop when flat, then Start.",
+  "zh": "拒絕恢復：新進場是被安全封鎖停止，不是暫停；請在無持倉時停止，再重新開始。",
+  "ja": "再開を拒否：新規エントリーは一時停止ではなく安全ブロックで停止しました。ノーポジションで停止してから開始してください。",
+  "ko": "재개 거부: 신규 진입은 일시정지가 아닌 안전 차단으로 중지되었습니다. 포지션이 없을 때 중지 후 다시 시작하세요."
+ },
+ {
+  "en": "Closed · re-follow",
+  "zh": "已平倉 · 待重新跟隨",
+  "ja": "決済済み · 再フォロー待ち",
+  "ko": "청산됨 · 다시 팔로우 대기"
+ },
+ {
+  "en": "Trading-day boundary",
+  "zh": "交易日分界",
+  "ja": "取引日の境界",
+  "ko": "거래일 경계"
+ },
+ {
+  "en": "Re-follow",
+  "zh": "重新跟隨",
+  "ja": "再フォロー",
+  "ko": "다시 팔로우"
+ },
+ {
+  "en": "Closed",
+  "zh": "已平倉",
+  "ja": "決済済み",
+  "ko": "청산됨"
+ },
+ {
+  "en": "Info",
+  "zh": "資訊",
+  "ja": "情報",
+  "ko": "정보"
+ },
+ {
+  "en": "Order",
+  "zh": "委託",
+  "ja": "注文",
+  "ko": "주문"
+ },
+ {
+  "en": "Warn",
+  "zh": "警告",
+  "ja": "警告",
+  "ko": "경고"
+ },
+ {
+  "en": "Lock",
+  "zh": "鎖定",
+  "ja": "ロック",
+  "ko": "잠금"
+ },
+ {
+  "en": "General",
+  "zh": "一般",
+  "ja": "一般",
+  "ko": "일반"
+ },
+ {
+  "en": "Session",
+  "zh": "連線階段",
+  "ja": "セッション",
+  "ko": "세션"
+ },
+ {
+  "en": "Accounts",
+  "zh": "帳戶設定",
+  "ja": "口座設定",
+  "ko": "계좌 설정"
+ },
+ {
+  "en": "Account",
+  "zh": "帳戶",
+  "ja": "口座",
+  "ko": "계좌"
+ },
+ {
+  "en": "Level",
+  "zh": "等級",
+  "ja": "レベル",
+  "ko": "레벨"
+ },
+ {
+  "en": "Time",
+  "zh": "時間",
+  "ja": "時刻",
+  "ko": "시간"
+ },
+ {
+  "en": "Category",
+  "zh": "分類",
+  "ja": "分類",
+  "ko": "분류"
+ },
+ {
+  "en": "Message",
+  "zh": "訊息",
+  "ja": "メッセージ",
+  "ko": "메시지"
+ },
+ {
+  "en": "Auto-scroll",
+  "zh": "自動捲動",
+  "ja": "自動スクロール",
+  "ko": "자동 스크롤"
+ },
+ {
+  "en": "Plain text",
+  "zh": "純文字",
+  "ja": "プレーンテキスト",
+  "ko": "일반 텍스트"
+ },
+ {
+  "en": "Export (account names masked)",
+  "zh": "匯出（帳戶名稱已遮蔽）",
+  "ja": "エクスポート（口座名をマスク）",
+  "ko": "내보내기 (계정명 마스킹)"
+ },
+ {
+  "en": "Show only one severity level",
+  "zh": "僅顯示一種嚴重程度",
+  "ja": "1つの重要度のみ表示",
+  "ko": "심각도 하나만 표시"
+ },
+ {
+  "en": "Show only one account",
+  "zh": "僅顯示一個帳戶",
+  "ja": "1つの口座のみ表示",
+  "ko": "계정 하나만 표시"
+ },
+ {
+  "en": "Search the log text",
+  "zh": "搜尋日誌內容",
+  "ja": "ログのテキストを検索",
+  "ko": "로그 텍스트 검색"
+ },
+ {
+  "en": "Write this log to a file with account names masked",
+  "zh": "將此日誌寫入檔案，帳戶名稱已遮蔽",
+  "ja": "口座名をマスクしてこのログをファイルに書き出す",
+  "ko": "계정명을 마스킹하여 이 로그를 파일로 저장"
+ },
+ {
+  "en": "Log exported to {0} (account names masked).",
+  "zh": "日誌已匯出至 {0}（帳戶名稱已遮蔽）。",
+  "ja": "ログを {0} にエクスポートしました（口座名はマスク済み）。",
+  "ko": "로그를 {0}에 내보냈습니다(계정명 마스킹됨)."
+ },
+ {
+  "en": "Log export failed: {0}",
+  "zh": "日誌匯出失敗：{0}",
+  "ja": "ログのエクスポートに失敗: {0}",
+  "ko": "로그 내보내기 실패: {0}"
+ },
+ {
+  "en": "Log file write failed (daily log disabled for this session): {0}",
+  "zh": "日誌檔案寫入失敗（本次工作階段停用每日日誌）：{0}",
+  "ja": "ログファイルの書き込みに失敗（このセッションでは日次ログを無効化）: {0}",
+  "ko": "로그 파일 쓰기 실패(이 세션의 일일 로그 비활성화): {0}"
+ },
+ {
+  "en": "Dry Run",
+  "zh": "模擬執行",
+  "ja": "ドライラン",
+  "ko": "모의 실행"
+ },
+ {
+  "en": "Issues ({0})",
+  "zh": "問題 ({0})",
+  "ja": "問題 ({0})",
+  "ko": "문제 ({0})"
+ },
+ {
+  "en": "Issues & Reconciliation",
+  "zh": "問題與核對",
+  "ja": "問題と照合",
+  "ko": "문제 및 대조"
+ },
+ {
+  "en": "Instrument",
+  "zh": "合約",
+  "ja": "銘柄",
+  "ko": "종목"
+ },
+ {
+  "en": "Pick ▾",
+  "zh": "選擇 ▾",
+  "ja": "選択 ▾",
+  "ko": "선택 ▾"
+ },
+ {
+  "en": "Use",
+  "zh": "使用",
+  "ja": "使用",
+  "ko": "사용"
+ },
+ {
+  "en": "▶ Start Copying",
+  "zh": "▶ 開始跟單",
+  "ja": "▶ コピー開始",
+  "ko": "▶ 복사 시작"
+ },
+ {
+  "en": "⏸ Pause Entries",
+  "zh": "⏸ 暫停新單",
+  "ja": "⏸ 新規注文を一時停止",
+  "ko": "⏸ 신규 진입 일시 정지"
+ },
+ {
+  "en": "▶ Resume",
+  "zh": "▶ 繼續跟單",
+  "ja": "▶ 再開",
+  "ko": "▶ 재개"
+ },
+ {
+  "en": "■ Stop",
+  "zh": "■ 停止",
+  "ja": "■ 停止",
+  "ko": "■ 중지"
+ },
+ {
+  "en": "↻ Refresh",
+  "zh": "↻ 重新整理",
+  "ja": "↻ 更新",
+  "ko": "↻ 새로 고침"
+ },
+ {
+  "en": "Active / Selected",
+  "zh": "跟單中／已選取",
+  "ja": "稼働中 / 選択済み",
+  "ko": "활성 / 선택"
+ },
+ {
+  "en": "Paused / Locked",
+  "zh": "已暫停／已鎖定",
+  "ja": "一時停止 / ロック",
+  "ko": "일시 정지 / 잠김"
+ },
+ {
+  "en": "Unprotected Lots",
+  "zh": "未受保護口數",
+  "ja": "未保護の枚数",
+  "ko": "보호되지 않은 계약 수"
+ },
+ {
+  "en": "Follower P/L",
+  "zh": "跟單帳戶損益",
+  "ja": "フォロワー損益",
+  "ko": "팔로워 손익"
+ },
+ {
+  "en": "Search",
+  "zh": "搜尋",
+  "ja": "検索",
+  "ko": "검색"
+ },
+ {
+  "en": "Search accounts",
+  "zh": "搜尋帳戶",
+  "ja": "口座を検索",
+  "ko": "계좌 검색"
+ },
+ {
+  "en": "Search log",
+  "zh": "搜尋日誌",
+  "ja": "ログを検索",
+  "ko": "로그 검색"
+ },
+ {
+  "en": "Tick All",
+  "zh": "全部勾選",
+  "ja": "すべてオン",
+  "ko": "모두 체크"
+ },
+ {
+  "en": "Untick All",
+  "zh": "全部取消勾選",
+  "ja": "すべてオフ",
+  "ko": "모두 해제"
+ },
+ {
+  "en": "Group by Firm",
+  "zh": "按公司分組",
+  "ja": "会社別に表示",
+  "ko": "회사별 그룹화"
+ },
+ {
+  "en": "Columns ▾",
+  "zh": "欄位 ▾",
+  "ja": "列の表示 ▾",
+  "ko": "열 선택 ▾"
+ },
+ {
+  "en": "Size",
+  "zh": "規模",
+  "ja": "サイズ",
+  "ko": "규모"
+ },
+ {
+  "en": "Actions",
+  "zh": "操作",
+  "ja": "操作",
+  "ko": "작업"
+ },
+ {
+  "en": "Full Acct",
+  "zh": "完整帳戶名稱",
+  "ja": "口座名（全体）",
+  "ko": "전체 계좌명"
+ },
+ {
+  "en": "Cap",
+  "zh": "上限處理",
+  "ja": "上限処理",
+  "ko": "한도 처리"
+ },
+ {
+  "en": "P/L",
+  "zh": "損益",
+  "ja": "損益",
+  "ko": "손익"
+ },
+ {
+  "en": "TP/SL",
+  "zh": "止盈損",
+  "ja": "TP/SL",
+  "ko": "익절/손절"
+ },
+ {
+  "en": "Follow",
+  "zh": "跟單",
+  "ja": "フォロー",
+  "ko": "팔로우"
+ },
+ {
+  "en": "Connection",
+  "zh": "連線",
+  "ja": "接続",
+  "ko": "연결"
+ },
+ {
+  "en": "Pause",
+  "zh": "暫停",
+  "ja": "一時停止",
+  "ko": "일시 정지"
+ },
+ {
+  "en": "Resume",
+  "zh": "繼續",
+  "ja": "再開",
+  "ko": "재개"
+ },
+ {
+  "en": "Edit",
+  "zh": "編輯",
+  "ja": "編集",
+  "ko": "편집"
+ },
+ {
+  "en": "Fix {0}",
+  "zh": "固定 {0}",
+  "ja": "固定 {0}",
+  "ko": "고정 {0}"
+ },
+ {
+  "en": "{0} · max {1}",
+  "zh": "{0} · 上限 {1}",
+  "ja": "{0} · 最大 {1}",
+  "ko": "{0} · 최대 {1}"
+ },
+ {
+  "en": "Other",
+  "zh": "其他",
+  "ja": "その他",
+  "ko": "기타"
+ },
+ {
+  "en": "Bulk Apply",
+  "zh": "批量套用",
+  "ja": "一括適用",
+  "ko": "일괄 적용"
+ },
+ {
+  "en": "Bulk Apply...",
+  "zh": "批量套用…",
+  "ja": "一括適用…",
+  "ko": "일괄 적용…"
+ },
+ {
+  "en": "Re-follow Closed",
+  "zh": "重新跟單已平倉帳戶",
+  "ja": "決済済み口座を再開",
+  "ko": "청산 계좌 다시 팔로우"
+ },
+ {
+  "en": "Re-follow Closed ({0})",
+  "zh": "重新跟單已平倉帳戶 ({0})",
+  "ja": "決済済み口座を再開 ({0})",
+  "ko": "청산 계좌 다시 팔로우 ({0})"
+ },
+ {
+  "en": "Flatten Selected",
+  "zh": "平倉所選帳戶",
+  "ja": "選択した口座を決済",
+  "ko": "선택 계좌 청산"
+ },
+ {
+  "en": "Flatten Followers",
+  "zh": "平倉跟單帳戶",
+  "ja": "フォロワーを一括決済",
+  "ko": "팔로워 계좌 청산"
+ },
+ {
+  "en": "Flatten",
+  "zh": "平倉",
+  "ja": "決済",
+  "ko": "청산"
+ },
+ {
+  "en": "Include leader",
+  "zh": "包括主帳戶",
+  "ja": "リーダーを含める",
+  "ko": "리더 포함"
+ },
+ {
+  "en": "Flatten {0} on {1} accounts?",
+  "zh": "要為以下 {1} 個帳戶平倉 {0} 嗎？",
+  "ja": "以下の {1} 口座で {0} を決済しますか？",
+  "ko": "아래 {1}개 계좌에서 {0} 포지션을 청산할까요?"
+ },
+ {
+  "en": "{0} highlighted · {1} ticked",
+  "zh": "已反白 {0} 個 · 已勾選 {1} 個",
+  "ja": "選択行 {0} · チェック済み {1}",
+  "ko": "선택한 행 {0}개 · 체크한 계좌 {1}개"
+ },
+ {
+  "en": "Selected Account",
+  "zh": "所選帳戶",
+  "ja": "選択中の口座",
+  "ko": "선택한 계좌"
+ },
+ {
+  "en": "Selected accounts ({0})",
+  "zh": "所選帳戶 ({0})",
+  "ja": "選択中の口座 ({0})",
+  "ko": "선택한 계좌 ({0})"
+ },
+ {
+  "en": "Copy Settings",
+  "zh": "跟單設定",
+  "ja": "コピー設定",
+  "ko": "복사 설정"
+ },
+ {
+  "en": "Risk Limits",
+  "zh": "風險限額",
+  "ja": "リスク上限",
+  "ko": "위험 한도"
+ },
+ {
+  "en": "Runtime State",
+  "zh": "運行狀態",
+  "ja": "稼働状況",
+  "ko": "실행 상태"
+ },
+ {
+  "en": "Observed Baseline",
+  "zh": "已記錄損益基準",
+  "ja": "記録済みの損益基準値",
+  "ko": "기록된 손익 기준값"
+ },
+ {
+  "en": "Local High-Water",
+  "zh": "本機權益峰值",
+  "ja": "ローカルの最高純資産額",
+  "ko": "로컬 최고 순자산"
+ },
+ {
+  "en": "Lock / Reconciliation",
+  "zh": "鎖定／核對",
+  "ja": "ロック / 照合",
+  "ko": "잠금 / 대조"
+ },
+ {
+  "en": "Edit Account",
+  "zh": "編輯帳戶",
+  "ja": "口座を編集",
+  "ko": "계좌 편집"
+ },
+ {
+  "en": "Apply Preset",
+  "zh": "套用範本",
+  "ja": "プリセットを適用",
+  "ko": "프리셋 적용"
+ },
+ {
+  "en": "Reset Baseline",
+  "zh": "重設基準",
+  "ja": "基準値をリセット",
+  "ko": "기준값 재설정"
+ },
+ {
+  "en": "Reconcile / Unlock",
+  "zh": "核對／解除鎖定",
+  "ja": "照合 / ロック解除",
+  "ko": "대조 / 잠금 해제"
+ },
+ {
+  "en": "Copy Defaults",
+  "zh": "跟單預設",
+  "ja": "コピーの初期設定",
+  "ko": "복사 기본값"
+ },
+ {
+  "en": "Sizing Mode",
+  "zh": "口數計算方式",
+  "ja": "数量の指定方法",
+  "ko": "수량 설정 방식"
+ },
+ {
+  "en": "Fixed",
+  "zh": "固定口數",
+  "ja": "固定枚数",
+  "ko": "고정 수량"
+ },
+ {
+  "en": "Fixed Qty",
+  "zh": "固定口數",
+  "ja": "固定枚数",
+  "ko": "고정 수량"
+ },
+ {
+  "en": "Rounding",
+  "zh": "取整方式",
+  "ja": "端数処理",
+  "ko": "반올림 방식"
+ },
+ {
+  "en": "Floor",
+  "zh": "向下取整",
+  "ja": "切り捨て",
+  "ko": "내림"
+ },
+ {
+  "en": "Nearest",
+  "zh": "四捨五入",
+  "ja": "四捨五入",
+  "ko": "반올림"
+ },
+ {
+  "en": "Ceiling",
+  "zh": "向上取整",
+  "ja": "切り上げ",
+  "ko": "올림"
+ },
+ {
+  "en": "Max Contracts",
+  "zh": "持倉口數上限",
+  "ja": "最大枚数",
+  "ko": "최대 계약 수"
+ },
+ {
+  "en": "Cap Behavior",
+  "zh": "超出上限時",
+  "ja": "上限超過時の処理",
+  "ko": "한도 초과 시"
+ },
+ {
+  "en": "Clamp",
+  "zh": "減至上限",
+  "ja": "上限までに制限",
+  "ko": "한도까지 축소"
+ },
+ {
+  "en": "Skip",
+  "zh": "略過整筆訂單",
+  "ja": "注文全体をスキップ",
+  "ko": "주문 전체 건너뛰기"
+ },
+ {
+  "en": "Mirror TP/SL",
+  "zh": "同步止盈／止損單",
+  "ja": "利確・損切り注文を同期",
+  "ko": "익절·손절 주문 동기화"
+ },
+ {
+  "en": "Market exits still follow when Mirror TP/SL is off.",
+  "zh": "關閉同步止盈／止損單後，仍會同步市價平倉指令。",
+  "ja": "利確・損切りの同期をオフにしても、成行決済はコピーされます。",
+  "ko": "익절·손절 동기화를 꺼도 시장가 청산 주문은 복사됩니다."
+ },
+ {
+  "en": "Auto Re-follow",
+  "zh": "自動重新跟單",
+  "ja": "自動再フォロー",
+  "ko": "자동 재팔로우"
+ },
+ {
+  "en": "Leader 1 / 2 / 5 → Follower {0}",
+  "zh": "主帳戶 1 / 2 / 5 → 跟單帳戶 {0}",
+  "ja": "リーダー 1 / 2 / 5 → フォロワー {0}",
+  "ko": "리더 1 / 2 / 5 → 팔로워 {0}"
+ },
+ {
+  "en": "Save Defaults",
+  "zh": "儲存預設值",
+  "ja": "初期設定を保存",
+  "ko": "기본값 저장"
+ },
+ {
+  "en": "Apply Defaults to Selected Followers",
+  "zh": "將預設值套用至所選跟單帳戶",
+  "ja": "選択中のフォロワーに初期設定を適用",
+  "ko": "선택한 팔로워에 기본값 적용"
+ },
+ {
+  "en": "Risk & Presets",
+  "zh": "風控與範本",
+  "ja": "リスクとプリセット",
+  "ko": "위험 및 프리셋"
+ },
+ {
+  "en": "Firm",
+  "zh": "公司",
+  "ja": "会社",
+  "ko": "회사"
+ },
+ {
+  "en": "Plan",
+  "zh": "方案",
+  "ja": "プラン",
+  "ko": "플랜"
+ },
+ {
+  "en": "Data {0} · Verify current firm rules. The evaluation target is not a daily target.",
+  "zh": "資料日期 {0}。請核對公司最新規則。考核目標並非每日目標。",
+  "ja": "データ基準日 {0}。各社の最新規則をご確認ください。評価目標は日次目標とは異なります。",
+  "ko": "자료 기준일 {0}. 회사의 최신 규정을 확인하세요. 평가 목표와 일일 목표는 다릅니다."
+ },
+ {
+  "en": "Target {0} · Drawdown {1} · DLL {2} · Mini cap {3}",
+  "zh": "考核目標 {0} · 回撤 {1} · 每日虧損上限 {2} · 迷你合約上限 {3}",
+  "ja": "評価目標 {0} · ドローダウン {1} · 日次損失上限 {2} · ミニ上限 {3}",
+  "ko": "평가 목표 {0} · 낙폭 {1} · 일일 손실 한도 {2} · 미니 한도 {3}"
+ },
+ {
+  "en": "Max {0} → {1} · DLL {2} → {3} · Distance {4} · Consistency {5}% · Local trail off",
+  "zh": "口數上限 {0} → {1} · 每日虧損上限 {2} → {3} · 距離 {4} · 一致性 {5}% · 關閉本機追蹤",
+  "ja": "最大枚数 {0} → {1} · 日次損失上限 {2} → {3} · 幅 {4} · 一貫性 {5}% · ローカルトレールはオフ",
+  "ko": "최대 수량 {0} → {1} · 일일 손실 한도 {2} → {3} · 간격 {4} · 일관성 {5}% · 로컬 추적 꺼짐"
+ },
+ {
+  "en": "Apply optional soft DLL",
+  "zh": "套用可選的每日虧損軟上限",
+  "ja": "任意の日次損失ソフト上限を適用",
+  "ko": "선택 사항인 일일 손실 소프트 한도 적용"
+ },
+ {
+  "en": "Apply to Selected Accounts",
+  "zh": "套用至所選帳戶",
+  "ja": "選択中の口座に適用",
+  "ko": "선택한 계좌에 적용"
+ },
+ {
+  "en": "Save All Settings",
+  "zh": "儲存全部設定",
+  "ja": "すべての設定を保存",
+  "ko": "모든 설정 저장"
+ },
+ {
+  "en": "Session & Trading Day",
+  "zh": "交易日與確認",
+  "ja": "セッションと取引日",
+  "ko": "세션 및 거래일"
+ },
+ {
+  "en": "Confirm before Start",
+  "zh": "開始跟單前確認",
+  "ja": "開始前に確認",
+  "ko": "시작 전 확인"
+ },
+ {
+  "en": "Confirm before Resume",
+  "zh": "繼續跟單前確認",
+  "ja": "再開前に確認",
+  "ko": "재개 전 확인"
+ },
+ {
+  "en": "Confirm before Flat (row)",
+  "zh": "單一帳戶平倉前確認",
+  "ja": "個別決済の前に確認",
+  "ko": "개별 계좌 청산 전 확인"
+ },
+ {
+  "en": "Confirm before Flatten Scope",
+  "zh": "批量平倉前確認",
+  "ja": "一括決済の前に確認",
+  "ko": "일괄 청산 전 확인"
+ },
+ {
+  "en": "Windows Timezone ID",
+  "zh": "Windows 時區識別碼",
+  "ja": "Windows タイムゾーン ID",
+  "ko": "Windows 표준 시간대 ID"
+ },
+ {
+  "en": "Reset Hour (0–23)",
+  "zh": "日界時間（0–23 時）",
+  "ja": "日付切替時刻（0～23 時）",
+  "ko": "거래일 변경 시각(0~23시)"
+ },
+ {
+  "en": "Boundary Action",
+  "zh": "交易日切換時",
+  "ja": "取引日切替時の動作",
+  "ko": "거래일 변경 시 동작"
+ },
+ {
+  "en": "Notify only",
+  "zh": "僅發出通知",
+  "ja": "通知のみ",
+  "ko": "알림만"
+ },
+ {
+  "en": "Save Day Settings",
+  "zh": "儲存交易日設定",
+  "ja": "取引日設定を保存",
+  "ko": "거래일 설정 저장"
+ },
+ {
+  "en": "Reset Baselines (when flat)",
+  "zh": "重設基準（須已平倉）",
+  "ja": "基準値をリセット（建玉なしの場合）",
+  "ko": "기준값 재설정(포지션이 없을 때)"
+ },
+ {
+  "en": "Reset observed P/L baselines on {0}? Locks and high-water marks remain.",
+  "zh": "要重設 {0} 的損益基準嗎？鎖定及權益峰值會保留。",
+  "ja": "{0} の損益基準値をリセットしますか？ロックと最高純資産額は維持されます。",
+  "ko": "{0}의 손익 기준값을 재설정할까요? 잠금 및 최고 순자산은 유지됩니다."
+ },
+ {
+  "en": "Alerts & Display",
+  "zh": "提醒與顯示",
+  "ja": "通知と表示",
+  "ko": "알림 및 표시"
+ },
+ {
+  "en": "Play sound alerts",
+  "zh": "播放提示音",
+  "ja": "通知音を鳴らす",
+  "ko": "알림음 재생"
+ },
+ {
+  "en": "Enable Email Alerts",
+  "zh": "啟用電郵提醒",
+  "ja": "メール通知を有効にする",
+  "ko": "이메일 알림 사용"
+ },
+ {
+  "en": "Cooldown seconds",
+  "zh": "冷卻時間（秒）",
+  "ja": "通知間隔（秒）",
+  "ko": "알림 대기 시간(초)"
+ },
+ {
+  "en": "Send Test",
+  "zh": "發送測試電郵",
+  "ja": "テスト送信",
+  "ko": "테스트 발송"
+ },
+ {
+  "en": "Set up the default email service in NinjaTrader → Tools → Options → General → Share services.",
+  "zh": "請在 NinjaTrader → Tools → Options → General → Share services 設定預設電郵服務。",
+  "ja": "NinjaTrader → Tools → Options → General → Share services で既定のメールサービスを設定してください。",
+  "ko": "NinjaTrader → Tools → Options → General → Share services에서 기본 이메일 서비스를 설정하세요."
+ },
+ {
+  "en": "Display",
+  "zh": "顯示",
+  "ja": "表示",
+  "ko": "표시"
+ },
+ {
+  "en": "Drift warning ticks",
+  "zh": "偏差警示跳數",
+  "ja": "乖離警告のティック数",
+  "ko": "괴리 경고 틱 수"
+ },
+ {
+  "en": "Show currency symbol",
+  "zh": "顯示貨幣符號",
+  "ja": "通貨記号を表示",
+  "ko": "통화 기호 표시"
+ },
+ {
+  "en": "Reset Columns to Default",
+  "zh": "還原預設欄位",
+  "ja": "列を初期設定に戻す",
+  "ko": "열 기본값 복원"
+ },
+ {
+  "en": "Settings folder",
+  "zh": "設定資料夾",
+  "ja": "設定フォルダー",
+  "ko": "설정 폴더"
+ },
+ {
+  "en": "Copy Selected",
+  "zh": "複製所選內容",
+  "ja": "選択内容をコピー",
+  "ko": "선택 항목 복사"
+ },
+ {
+  "en": "Export (Masked)",
+  "zh": "匯出（已遮蔽）",
+  "ja": "マスクして出力",
+  "ko": "내보내기(마스킹)"
+ },
+ {
+  "en": "Clear Log",
+  "zh": "清除日誌",
+  "ja": "ログを消去",
+  "ko": "로그 지우기"
+ },
+ {
+  "en": "View Logs",
+  "zh": "查看日誌",
+  "ja": "ログを表示",
+  "ko": "로그 보기"
+ },
+ {
+  "en": "No issues",
+  "zh": "沒有待處理問題",
+  "ja": "問題はありません",
+  "ko": "문제 없음"
+ },
+ {
+  "en": "Unlock",
+  "zh": "解除鎖定",
+  "ja": "ロック解除",
+  "ko": "잠금 해제"
+ },
+ {
+  "en": "Unlock All Eligible",
+  "zh": "解除所有符合條件的鎖定",
+  "ja": "条件を満たす口座をすべて解除",
+  "ko": "조건을 충족한 모든 계좌 잠금 해제"
+ },
+ {
+  "en": "Daily Target",
+  "zh": "每日盈利目標",
+  "ja": "日次利益目標",
+  "ko": "일일 수익 목표"
+ },
+ {
+  "en": "Daily Loss",
+  "zh": "每日虧損上限",
+  "ja": "日次損失上限",
+  "ko": "일일 손실 한도"
+ },
+ {
+  "en": "Flat on Limit",
+  "zh": "達限時平倉",
+  "ja": "上限到達時に決済",
+  "ko": "한도 도달 시 청산"
+ },
+ {
+  "en": "Equity Floor",
+  "zh": "權益下限",
+  "ja": "純資産の下限",
+  "ko": "순자산 하한"
+ },
+ {
+  "en": "Local Trailing DD · distance",
+  "zh": "本機追蹤回撤距離",
+  "ja": "ローカルトレールの下落幅",
+  "ko": "로컬 추적 낙폭 간격"
+ },
+ {
+  "en": "Consistency (%)",
+  "zh": "一致性（%）",
+  "ja": "一貫性（%）",
+  "ko": "일관성(%)"
+ },
+ {
+  "en": "Best Day",
+  "zh": "最佳單日盈利",
+  "ja": "最大日次利益",
+  "ko": "최고 일일 수익"
+ },
+ {
+  "en": "Total Profit",
+  "zh": "累計盈利",
+  "ja": "累計利益",
+  "ko": "누적 수익"
+ },
+ {
+  "en": "Amounts use the account currency. Consistency is advisory.",
+  "zh": "金額以帳戶貨幣計算。一致性僅供參考。",
+  "ja": "金額は口座通貨で表示されます。一貫性は参考値です。",
+  "ko": "금액은 계좌 통화 기준입니다. 일관성은 참고용입니다."
+ },
+ {
+  "en": "Save Changes",
+  "zh": "儲存變更",
+  "ja": "変更を保存",
+  "ko": "변경 사항 저장"
+ },
+ {
+  "en": "Copy from Leader",
+  "zh": "從主帳戶複製",
+  "ja": "リーダーからコピー",
+  "ko": "리더에서 복사"
+ },
+ {
+  "en": "{0} accounts will change · 0 identities or risk histories overwritten",
+  "zh": "將變更 {0} 個帳戶 · 不會覆寫任何帳戶識別資料或風險記錄",
+  "ja": "{0} 口座を変更 · 口座情報とリスク履歴の上書きは 0 件",
+  "ko": "계좌 {0}개 변경 · 계좌 식별 정보 및 위험 이력 덮어쓰기 0건"
+ },
+ {
+  "en": "Apply Changes",
+  "zh": "套用變更",
+  "ja": "変更を適用",
+  "ko": "변경 사항 적용"
+ },
+ {
+  "en": "Apply changes to {0} accounts?",
+  "zh": "要將變更套用至 {0} 個帳戶嗎？",
+  "ja": "{0} 口座に変更を適用しますか？",
+  "ko": "계좌 {0}개에 변경 사항을 적용할까요?"
+ },
+ {
+  "en": "Check quantities and limits. Use a decimal point.",
+  "zh": "請檢查口數及限額。小數請使用小數點。",
+  "ja": "枚数と上限を確認し、小数点にはピリオドを使ってください。",
+  "ko": "수량과 한도를 확인하세요. 소수점은 마침표로 입력하세요."
+ },
+ {
+  "en": "Check account values, day, drift and alert settings.",
+  "zh": "請檢查帳戶數值、交易日、偏差及提醒設定。",
+  "ja": "口座の数値、取引日、乖離、通知の設定を確認してください。",
+  "ko": "계좌 값, 거래일, 괴리 및 알림 설정을 확인하세요."
+ },
+ {
+  "en": "Reconcile",
+  "zh": "核對",
+  "ja": "照合",
+  "ko": "대조"
+ },
+ {
+  "en": "Request ID",
+  "zh": "請求識別碼",
+  "ja": "リクエスト ID",
+  "ko": "요청 ID"
+ },
+ {
+  "en": "Provider Position",
+  "zh": "供應商持倉",
+  "ja": "接続先の建玉",
+  "ko": "공급자 포지션"
+ },
+ {
+  "en": "Copier Owned Qty",
+  "zh": "跟單程式管理口數",
+  "ja": "コピー管理枚数",
+  "ko": "복사기 관리 수량"
+ },
+ {
+  "en": "Working Orders",
+  "zh": "有效掛單",
+  "ja": "有効注文",
+  "ko": "미체결 주문"
+ },
+ {
+  "en": "In-Flight Provider Calls",
+  "zh": "處理中的供應商請求",
+  "ja": "処理中の接続先呼び出し",
+  "ko": "처리 중인 공급자 호출"
+ },
+ {
+  "en": "Pending Callbacks",
+  "zh": "待處理回報",
+  "ja": "未処理のコールバック",
+  "ko": "대기 중인 콜백"
+ },
+ {
+  "en": "Reason",
+  "zh": "原因",
+  "ja": "理由",
+  "ko": "사유"
+ },
+ {
+  "en": "Confirm Verified Flat",
+  "zh": "確認已核實平倉",
+  "ja": "建玉なしを確認",
+  "ko": "포지션 없음 확인"
+ },
+ {
+  "en": "Abandon Flatten",
+  "zh": "放棄平倉請求",
+  "ja": "決済要求を放棄",
+  "ko": "청산 요청 포기"
+ },
+ {
+  "en": "Check the provider first. Abandoning a request does not cancel orders or flatten positions.",
+  "zh": "請先向供應商核實。放棄請求不會撤單或平倉。",
+  "ja": "先に接続先で確認してください。要求を放棄しても注文の取消や決済は行われません。",
+  "ko": "먼저 공급자 측에서 확인하세요. 요청을 포기해도 주문 취소나 포지션 청산이 실행되지 않습니다."
+ },
+ {
+  "en": "Pending",
+  "zh": "待處理",
+  "ja": "保留中",
+  "ko": "대기 중"
+ },
+ {
+  "en": "Requested",
+  "zh": "已提出請求",
+  "ja": "要求済み",
+  "ko": "요청됨"
+ },
+ {
+  "en": "Dispatching",
+  "zh": "傳送中",
+  "ja": "送信中",
+  "ko": "전송 중"
+ },
+ {
+  "en": "AwaitingEvidence",
+  "zh": "等待核實",
+  "ja": "確認待ち",
+  "ko": "확인 대기 중"
+ },
+ {
+  "en": "ConfirmedFlat",
+  "zh": "已核實平倉",
+  "ja": "決済確認済み",
+  "ko": "청산 확인됨"
+ },
+ {
+  "en": "AcceptanceUnknown",
+  "zh": "受理狀態不明",
+  "ja": "受付状況不明",
+  "ko": "접수 여부 불명"
+ },
+ {
+  "en": "ManualReconciliation",
+  "zh": "須人工核對",
+  "ja": "手動照合が必要",
+  "ko": "수동 대조 필요"
+ },
+ {
+  "en": "Confirm",
+  "zh": "確認",
+  "ja": "確認",
+  "ko": "확인"
+ },
+ {
+  "en": "Close",
+  "zh": "關閉",
+  "ja": "閉じる",
+  "ko": "닫기"
+ },
+ {
+  "en": "Flatten acceptance unknown",
+  "zh": "平倉請求受理狀態不明",
+  "ja": "決済要求の受付状況不明",
+  "ko": "청산 요청 접수 여부 불명"
+ },
+ {
+  "en": "Divergence",
+  "zh": "持倉偏差",
+  "ja": "建玉の乖離",
+  "ko": "포지션 괴리"
+ },
+ {
+  "en": "Settings saved.",
+  "zh": "已儲存設定。",
+  "ja": "設定を保存しました。",
+  "ko": "설정을 저장했습니다."
+ },
+ {
+  "en": "Ratio rounds to 0 lots",
+  "zh": "比例取整後為零口",
+  "ja": "端数処理後の数量は 0 枚です",
+  "ko": "비율 적용 후 수량이 0으로 반올림됩니다"
+ },
+ {
+  "en": "Over cap, entire entry skipped",
+  "zh": "超出上限，略過整筆進場單",
+  "ja": "上限超過のため新規注文をスキップ",
+  "ko": "한도 초과로 신규 주문 전체를 건너뜁니다"
+ },
+ {
+  "en": "Clamped to remaining capacity of {0}",
+  "zh": "已減至剩餘額度 {0} 口",
+  "ja": "残りの上限 {0} 枚に調整",
+  "ko": "남은 한도 {0}계약으로 축소"
+ },
+ {
+  "en": "No remaining capacity",
+  "zh": "沒有剩餘額度",
+  "ja": "残り枠なし",
+  "ko": "남은 한도 없음"
+ },
+ {
+  "en": "Divergence must lock and notify",
+  "zh": "持倉偏差時必須鎖定並通知。",
+  "ja": "乖離時にはロックと通知が必要です。",
+  "ko": "괴리 발생 시 잠금 및 알림이 필요합니다."
+ },
+ {
+  "en": "Start copying to exactly {0} follower account(s) on {1}?\n\n{2}\n\nLocal copier guards only. No adoption; all selected accounts must be flat / no working instrument orders.",
+  "zh": "要為以下 {0} 個帳戶開始跟單 {1} 嗎？\n\n{2}\n\n風控僅在本機執行。所有所選帳戶均須已平倉，且該合約沒有有效掛單。",
+  "ja": "{1} を次の {0} 口座にコピーしますか？\n\n{2}\n\nリスク管理はローカルで動作します。選択した全口座で、この銘柄の建玉と有効注文がないことを確認してください。",
+  "ko": "다음 {0}개 계좌에서 {1} 복사를 시작할까요?\n\n{2}\n\n위험 관리는 로컬에서만 작동합니다. 선택한 모든 계좌에 이 종목의 포지션과 미체결 주문이 없어야 합니다."
+ },
+ {
+  "en": "Settings NOT saved: correct invalid per-account values first.",
+  "zh": "設定未儲存，請先更正無效的帳戶設定。",
+  "ja": "設定を保存できません。口座の入力値を修正してください。",
+  "ko": "설정을 저장하지 못했습니다. 계좌 입력값을 수정하세요."
+ },
+ {
+  "en": "Choose a leader.",
+  "zh": "請選擇主帳戶。",
+  "ja": "リーダーを選択してください。",
+  "ko": "리더 계좌를 선택하세요."
+ },
+ {
+  "en": "Correct invalid settings before refreshing accounts.",
+  "zh": "請先更正設定，再重新整理帳戶。",
+  "ja": "設定を修正してから口座を更新してください。",
+  "ko": "설정을 수정한 후 계좌를 새로 고치세요."
+ },
+ {
+  "en": "Resolve the active session or pending flatten first.",
+  "zh": "請先處理目前的交易時段或待確認的平倉請求。",
+  "ja": "現在のセッションまたは決済要求を先に処理してください。",
+  "ko": "현재 세션이나 대기 중인 청산 요청을 먼저 처리하세요."
+ },
+ {
+  "en": "Flatten refused: refresh changed or ambiguous accounts.",
+  "zh": "拒絕平倉。帳戶已變更或名稱重複，請重新整理。",
+  "ja": "口座が変更されたか重複しています。更新してから決済してください。",
+  "ko": "계좌가 변경되었거나 중복되어 청산할 수 없습니다. 새로 고치세요."
+ },
+ {
+  "en": "Start refused: refresh changed or ambiguous accounts.",
+  "zh": "無法開始。帳戶已變更或名稱重複，請重新整理。",
+  "ja": "口座が変更されたか重複しています。更新してから開始してください。",
+  "ko": "계좌가 변경되었거나 중복되어 시작할 수 없습니다. 새로 고치세요."
+ },
+ {
+  "en": "Start refused: risk lock changed during confirmation.",
+  "zh": "確認期間風控鎖定狀態有變，無法開始。",
+  "ja": "確認中にリスクロックが変わったため開始できません。",
+  "ko": "확인 중 위험 잠금 상태가 바뀌어 시작할 수 없습니다."
+ },
+ {
+  "en": "Select follower accounts to flatten.",
+  "zh": "請選擇要平倉的跟單帳戶。",
+  "ja": "決済するフォロワー口座を選択してください。",
+  "ko": "청산할 팔로워 계좌를 선택하세요."
+ },
+ {
+  "en": "Flatten the leader separately in NinjaTrader.",
+  "zh": "請在 NinjaTrader 另行平倉主帳戶。",
+  "ja": "リーダーは NinjaTrader で個別に決済してください。",
+  "ko": "리더 계좌는 NinjaTrader에서 별도로 청산하세요."
+ },
+ {
+  "en": "Unprotected lots: {0}",
+  "zh": "未受保護口數：{0}",
+  "ja": "未保護の枚数：{0}",
+  "ko": "보호되지 않은 계약 수 {0}"
+ },
+ {
+  "en": "PERSISTENCE ERROR — settings not saved: {0}",
+  "zh": "儲存失敗，設定未儲存：{0}",
+  "ja": "永続化エラー。設定を保存できませんでした。{0}",
+  "ko": "저장 오류로 설정이 저장되지 않았습니다. {0}"
+ },
+ {
+  "en": "Unreadable settings. Start blocked to preserve the original file.",
+  "zh": "無法讀取設定。為保留原始檔案，已阻止開始跟單。",
+  "ja": "設定を読み取れません。元のファイルを保護するため開始できません。",
+  "ko": "설정을 읽을 수 없습니다. 원본 파일을 보호하기 위해 시작을 차단했습니다."
+ },
+ {
+  "en": "Resolve session and pending flatten before unlocking.",
+  "zh": "解除鎖定前，請先處理目前的交易時段及待確認的平倉請求。",
+  "ja": "ロック解除前にセッションと保留中の決済を解決してください。",
+  "ko": "세션과 대기 중인 청산 요청을 처리한 후 잠금을 해제하세요."
+ },
+ {
+  "en": "Resolve active session or flatten first",
+  "zh": "請先處理目前的交易時段或平倉請求",
+  "ja": "セッションまたは決済を先に処理してください",
+  "ko": "활성 세션 또는 청산 요청을 먼저 처리하세요"
+ },
+ {
+  "en": "Reconciliation pending",
+  "zh": "等待核對",
+  "ja": "照合待ち",
+  "ko": "대조 대기 중"
+ },
+ {
+  "en": "Cut",
+  "zh": "剪下",
+  "ja": "切り取り",
+  "ko": "잘라내기"
+ },
+ {
+  "en": "Copy text",
+  "zh": "複製",
+  "ja": "コピー",
+  "ko": "복사"
+ },
+ {
+  "en": "Paste",
+  "zh": "貼上",
+  "ja": "貼り付け",
+  "ko": "붙여넣기"
+ },
+ {
+  "en": "Select All",
+  "zh": "全選",
+  "ja": "すべて選択",
+  "ko": "모두 선택"
+ },
+ {
+  "en": "Optional",
+  "zh": "可選",
+  "ja": "任意",
+  "ko": "선택 사항"
+ },
+ {
+  "en": "Combine Standard",
+  "zh": "Combine 標準",
+  "ja": "Combine 標準",
+  "ko": "Combine 표준"
+ },
+ {
+  "en": "Start refused: pending flatten or account connection changed.",
+  "zh": "平倉請求仍待確認或帳戶連線有變，無法開始。",
+  "ja": "決済要求が保留中、または口座の接続が変わったため開始できません。",
+  "ko": "청산 요청이 대기 중이거나 계좌 연결이 변경되어 시작할 수 없습니다."
+ },
+ {
+  "en": "Start refused: select a connected leader, instrument and followers.",
+  "zh": "無法開始。請選擇已連線的主帳戶、合約及跟單帳戶。",
+  "ja": "接続済みのリーダーとフォロワー、および銘柄を選択してください。",
+  "ko": "연결된 리더, 종목과 팔로워 계좌를 선택하세요."
+ },
+ {
+  "en": "Flatten refused: no accounts or instrument.",
+  "zh": "請選擇要平倉的帳戶及合約。",
+  "ja": "決済する口座と銘柄を選択してください。",
+  "ko": "청산할 계좌와 종목을 선택하세요."
+ },
+ {
+  "en": "Flatten refused: invalid, duplicate or disconnected account.",
+  "zh": "帳戶無效、重複或已斷線，無法平倉。",
+  "ja": "口座が無効、重複、または未接続のため決済できません。",
+  "ko": "계좌가 유효하지 않거나 중복 또는 연결 해제되어 청산할 수 없습니다."
+ },
+ {
+  "en": "Flatten refused: session mode, leader or instrument mismatch.",
+  "zh": "執行模式、主帳戶或合約不符，無法平倉。",
+  "ja": "実行モード、リーダー、銘柄が一致しないため決済できません。",
+  "ko": "실행 모드, 리더 또는 종목이 일치하지 않아 청산할 수 없습니다."
+ },
+ {
+  "en": "{0}: verified flat refused — evidence not settled",
+  "zh": "{0}：待處理的回報尚未完成，無法確認平倉。",
+  "ja": "{0}：未確定の情報があるため決済を確認できません。",
+  "ko": "{0} 확인 정보가 확정되지 않아 청산을 확인할 수 없습니다."
+ },
+ {
+  "en": "{0}: flatten abandonment refused — working orders remain",
+  "zh": "{0}：尚有有效掛單，無法放棄平倉請求。",
+  "ja": "{0}：有効注文が残っているため決済要求を放棄できません。",
+  "ko": "{0} 미체결 주문이 남아 있어 청산 요청을 포기할 수 없습니다."
  }
 ]

@@ -83,7 +83,8 @@ class ManifestError(ValueError):
 
 
 FIXTURES = {'pure': ['RiskTests.cs'], 'engine': ['EngineTests.cs', 'EngineSafetyTests.cs'],
-            'independent': ['EngineIndependentReview.cs']}
+            'independent': ['EngineIndependentReview.cs'],
+            'ui': ['BulkUiTests.cs', 'UiTestsWp1.cs', 'UiTestsWp2.cs', 'UiTestsWp3.cs']}
 
 
 def fixture_manifest(files):
@@ -101,6 +102,9 @@ def check_snapshot(report, snapshot):
     if any(not p.is_file() or digest(p.read_bytes()) != report['source_sha256']
            for p in (ROOT / SOURCE, snapshot)):
         raise ManifestError('production source changed during run')
+    for name, sha in report.get('repository_inputs', {}).items():
+        if not (ROOT / name).is_file() or digest((ROOT / name).read_bytes()) != sha:
+            raise ManifestError('repository input changed: ' + name)
     for path, sha in report.get('input_hashes', {}).items():
         if not (snapshot.parent / path).is_file() or digest((snapshot.parent / path).read_bytes()) != sha:
             raise ManifestError('compiled input changed: ' + path)
@@ -110,7 +114,7 @@ def check_snapshot(report, snapshot):
         if not path.is_file() or digest(path.read_bytes()) != item['sha256']:
             raise ManifestError('fixture changed: ' + fixture)
         expected.extend((fixture, name) for name in item['names'])
-    if report['mode'] != 'compile' and (not expected or expected != [(c['fixture'], c['case']) for c in report['cases']]):
+    if report['mode'] not in ('compile', 'tour') and (not expected or expected != [(c['fixture'], c['case']) for c in report['cases']]):
         raise ManifestError('executed case manifest mismatch')
 
 
@@ -120,7 +124,8 @@ def case_directory(folder, index):
 
 def parser():
     p = argparse.ArgumentParser(description=__doc__)
-    p.add_argument('mode', choices=('verify', 'pure', 'engine', 'independent', 'compile'))
+    p.add_argument('mode', choices=('verify', 'pure', 'engine', 'independent', 'compile', 'ui', 'tour'))
+    p.add_argument('--output', type=Path, default=ROOT / 'docs/screenshots', help='tour image directory')
     p.add_argument('--nt-bin', type=Path, help='read-only installed NinjaTrader bin directory')
     p.add_argument('--artifacts-root', type=Path, default=ROOT, help='parent of unique .artifacts/ outputs')
     return p
@@ -252,6 +257,81 @@ class CompilerCaseRunner {
 }'''
 
 
+def wpf_references(tools):
+    fw = tools['framework']
+    refs = tools['framework_refs'] + [fw / 'WPF' / (n + '.dll') for n in
+                                      ('WindowsBase', 'PresentationCore', 'PresentationFramework')]
+    refs += [fw / (n + '.dll') for n in ('System.Xaml', 'System.ComponentModel.DataAnnotations')]
+    return refs + [tools['nt_bin'] / (n + '.dll') for n in ('NinjaTrader.Core', 'NinjaTrader.Gui')]
+
+
+def ui_results(output, expected, code):
+    if code not in (0, 1):
+        if code == 3:
+            raise ManifestError('WPF case discovery mismatch')
+        raise ValueError('UI host failed: ' + runtime_status(code))
+    cases = []
+    for status, suite, name in re.findall(r'^(PASS|FAIL) (\w+)\.(\w+)$', output, re.M):
+        cases.append({'fixture': suite + '.cs', 'case': name, 'status': status})
+    passed = sum(c['status'] == 'PASS' for c in cases)
+    failed = len(cases) - passed
+    summary = f'TOTAL pass={passed} fail={failed}'
+    if (not cases or expected != [Path(c['fixture']).stem + '.' + c['case'] for c in cases]
+            or not output.rstrip().endswith(summary) or code != int(failed > 0)):
+        raise ManifestError('incomplete or inconsistent UI results')
+    return cases
+
+
+def run_ui(tools, snapshot, report, args):
+    folder = snapshot.parent
+    files = {'tests/' + f: (ROOT / 'tests' / f).read_bytes() for f in sum(FIXTURES.values(), [])}
+    manifest = fixture_manifest(files)
+    report['manifest'] = {f: manifest[f] for f in FIXTURES['ui']}
+    report['input_hashes'] = {}
+
+    def stage(relative):
+        src = ROOT / relative
+        dest = folder / src.name
+        dest.write_bytes(src.read_bytes())
+        report['input_hashes'][dest.name] = digest(dest.read_bytes())
+        report.setdefault('repository_inputs', {})[relative] = report['input_hashes'][dest.name]
+        return dest
+
+    host_folder = folder / 'host'
+    host_folder.mkdir()
+    host = compile_artifact(tools, host_folder, [stage('tests/UiTestRunner.cs')], 'ui-host')
+    sources = [snapshot] + [stage('tests/' + f) for f in FIXTURES['ui']]
+    if args.mode == 'tour':
+        sources += [stage('docs/screenshots/' + f) for f in ('Tour.cs', 'Screenshots.cs')]
+    artifact = compile_artifact(tools, folder, sources, 'full', wpf_references(tools))
+    report['artifact_sha256'] = digest(artifact.read_bytes())
+    report['host_sha256'] = digest(host.read_bytes())
+    expected = [Path(f).stem + '.' + n for f, item in report['manifest'].items() for n in item['names']]
+    manifest_path = folder / 'cases.txt'
+    manifest_path.write_text('\n'.join(expected), encoding='ascii')
+    target = args.output.resolve()
+    option = '--tour=' + str(target) if args.mode == 'tour' else manifest_path
+    code = command([host, tools['nt_bin'], artifact, option], folder, 'ui', timeout=600)
+    if digest(artifact.read_bytes()) != report['artifact_sha256'] or digest(host.read_bytes()) != report['host_sha256']:
+        raise ManifestError('WPF artifact changed during run')
+    output = (folder / 'ui.stdout.txt').read_text(encoding='utf-8')
+    if args.mode == 'tour':
+        if code or 'TOUR_OK 16' not in output:
+            raise ValueError('screenshot rendering failed')
+        for page in ('monitor', 'settings', 'logs', 'issues'):
+            for lang in ('en', 'zh', 'ja', 'ko'):
+                if not (target / f'tour-{page}-{lang}.png').read_bytes().startswith(b'\x89PNG\r\n\x1a\n'):
+                    raise ManifestError('missing or invalid tour image')
+        print('TOUR_OK 16', target)
+    else:
+        report['cases'] = ui_results(output, expected, code)
+        report['pass'] = sum(c['status'] == 'PASS' for c in report['cases'])
+        report['fail'] = len(report['cases']) - report['pass']
+        print(output.rstrip())
+    report['exit_code'] = code
+
+
+
 def verify():
     files = {}
     for p in ROOT.rglob('*'):
@@ -263,7 +343,8 @@ def verify():
         if p.is_file():
             files[name] = p.read_bytes()
     findings = scan_public(files)
-    required = [SOURCE.as_posix(), 'tests/CompilerHost.cs', 'tests/RuntimeAudit.cs', 'scripts/pe_audit.py']
+    required = [SOURCE.as_posix(), 'tests/CompilerHost.cs', 'tests/RuntimeAudit.cs', 'tests/UiTestRunner.cs', 'docs/screenshots/Tour.cs',
+                'docs/screenshots/Screenshots.cs', 'scripts/install.ps1', 'scripts/pe_audit.py']
     findings += [{'path': x, 'reason': 'required-source-missing'} for x in required if x not in files]
     if findings:
         for f in findings:
@@ -299,12 +380,12 @@ def main(argv=None):
         snapshot = run / 'production.cs'
         snapshot.write_bytes(source_bytes)
         tools = build_tools(args.nt_bin, run)
-        if args.mode == 'compile':
-            fw = tools['framework']
-            refs = tools['framework_refs'] + [fw / 'WPF' / (n + '.dll') for n in ('WindowsBase', 'PresentationCore', 'PresentationFramework')]
-            refs += [fw / (n + '.dll') for n in ('System.Xaml', 'System.ComponentModel.DataAnnotations')]
-            refs += [args.nt_bin.resolve() / (n + '.dll') for n in ('NinjaTrader.Core', 'NinjaTrader.Gui')]
-            output = compile_artifact(tools, run, [snapshot], 'full', refs)
+        if args.mode in ('compile', 'ui', 'tour'):
+            report['reference_sha256'] = {p.name: digest(p.read_bytes()) for p in wpf_references(tools)}
+        if args.mode in ('ui', 'tour'):
+            run_ui(tools, snapshot, report, args)
+        elif args.mode == 'compile':
+            output = compile_artifact(tools, run, [snapshot], 'full', wpf_references(tools))
             report['compile_only'] = True
             report['artifact_sha256'] = digest(output.read_bytes())
             report['references'] = metadata(output.read_bytes())['references']

@@ -1,28 +1,9 @@
-# Safe community testing
+# Community testing
 
-## Allowed now
+Pick one reproducible question. Use [portable checks or the Windows runner](BUILD.md) for code and layout. Use [the rehearsal plan](SIM-TEST-PLAN.md) for platform behavior.
 
-- Read and review code; run stdlib portable tests on an isolated checkout.
-- Windows: compile with locally installed licensed NT8 references, **compile-only**.
-- Run only audited Framework-only synthetic engine/policy tests. Fake Account methods must resolve to the same harmless test assembly.
-- Inspect disarmed preview source/UI design. Native GUI installation/activation has not been authorized by these automated checks.
+Include the commit, production SHA-256, Windows and NinjaTrader versions, test mode, exact steps, expected and actual result, and any exit code. For UI reports include language, display scaling, window size, number of synthetic rows, selected tab and keyboard sequence. For order scenarios include the sequence of state changes with synthetic account labels and relative times.
 
-## Not an alpha acceptance claim
+Keep raw evidence private. Remove account names, emails, machine paths, provider IDs and credentials. Review masked exports before attaching them. Never upload vendor assemblies or workspace XML.
 
-Do not send real, prop, Sim or Playback orders with this repository. Two-account controlled simulation is a future milestone, after a reviewed opt-in gate and unresolved safety defects are addressed. A single demo account cannot prove Leader→Follower copying. Broker-specific testing must declare adapter, NT8 version, account type, event sequence and timestamp semantics, with no account identifiers in public reports.
-
-## Useful scenarios to contribute
-
-1. Captured fill2 / stale applied0 / Position1 or2 while protective Change is planned: assert every outbound quantity, not just eventual state.
-2. Submit/Change/Cancel/Flatten accepted then throw, delayed ACK, missing ACK, duplicate or old callback: no blind retry or fictional clean state.
-3. Multiple exit groups: one completed group cannot retire unrelated waiting protection.
-4. OFF during blocked CreateOrder or queued callback: no new unauthorized entry; retain owned exposure and exits.
-5. 10/20/30 synthetic followers: one stalled account must not freeze healthy accounts; record per-account latency and queue evidence, not aggregate throughput alone.
-6. Invalid hidden Target/DLL/Ratio drafts; scrolling/recycling/polling/save: errors and drafts survive, all-row validation prevents partial mutation.
-7. Crash/restart and journal rejection: distinguish process crash from power loss and checksum from authenticated closure.
-
-## Bug report evidence
-
-Use the issue template. Include exact commit, test name, input trace, actual command/exit and expected invariant. Redact account IDs, balances, platform paths and credentials **before** uploading. Prefer fresh fake IDs and deterministic fixtures. Keep original failure output alongside corrected harness runs. Do not post raw screenshots of a live account.
-
-Portable CI success means only its named suites passed; it does not certify the NT8 engine or provider.
+A useful report states which layer was exercised. A dry-run decision, fake callback, simulated platform fill and real provider acknowledgement are distinct observations.

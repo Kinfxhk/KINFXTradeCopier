@@ -1,12 +1,13 @@
-## Contract and linked issue
+## Behavior and linked issue
 
-## Actual RED → GREEN / regression commands
+Describe the affected workflow and the regression case.
 
-## Result counts and exact source/fixture hashes
+## Verification
 
-## Remaining failures and harness changes
+List commands, source and fixture hashes, platform versions, pass and fail counts, skips and remaining evidence gaps.
 
-- [ ] Trading hold retained; no real/Sim/Playback orders.
-- [ ] No credentials, private accounts, vendor binaries or raw logs.
-- [ ] Portable checks run; relevant Framework-only tests / compile-only results stated.
-- [ ] SPEC/helper/engine/provider claims kept separate.
+- [ ] Portable checks and generated files are current.
+- [ ] Scope, execution mode and persistence behavior are covered where relevant.
+- [ ] UI changes include four languages and keyboard / DPI notes.
+- [ ] Synthetic tests, Windows compilation and provider observations are reported separately.
+- [ ] No private accounts, credentials, raw logs or vendor binaries are included.

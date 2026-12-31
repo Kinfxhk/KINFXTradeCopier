@@ -1,436 +1,69 @@
 {
- "_comment": "Single source of truth for the progress bar in README.md (Chinese then English), README.en.md, README.zh-HK.md, README.ja.md and README.ko.md. Run `python scripts/progress.py` to recompute and rewrite the marked blocks; `python scripts/progress.py --check` fails if the READMEs are stale. A task earns its weight only at its evidence level: offline = 50%, real NinjaTrader Sim/Demo = 100%. Nothing here is prop-firm or live acceptance. Weights are the maintainer's judgement of how much each item matters for 'safe to copy to Demo / prop-firm Sim accounts', not a measured quantity.",
- "snapshot": {
-  "date": "2026-10-15",
-  "source_sha256_prefix": "8a8deb196fa8",
-  "ninjatrader": "8.1.8.3",
-  "branch": "fix/real-nt-create-callback",
-  "note": "Levels were assigned by the maintainer's agent from the evidence listed per item and then deliberately lowered where a step was not re-run on the current build. Read the evidence column, not just the bar."
- },
- "levels": {
-  "0": {
-   "label": "not started",
-   "credit": 0.0
+  "schema": 2,
+  "source_sha256": "9fabd4d52f642acdb15ae78218f19f799681fda55b47c5d1e9333a29e1e58985",
+  "checks": {
+    "pure": {
+      "cases_discovered": 68,
+      "fixtures_sha256": {
+        "RiskTests.cs": "b58efa7ad3f0ce5611cdb50560111f9a6305c48d46877765e1d31c6732dc4481"
+      },
+      "windows_result": "pending"
+    },
+    "engine": {
+      "cases_discovered": 295,
+      "fixtures_sha256": {
+        "EngineTests.cs": "53b5bfabb60fd09be6a4d05c48265ffe418a3fb537ca6bbbc7ca5d14aa5e9182",
+        "EngineSafetyTests.cs": "e7e2c6e3f581be412922d0bfeb726859e12da1fa6bf6762584f82b8def069645"
+      },
+      "windows_result": "pending"
+    },
+    "independent": {
+      "cases_discovered": 27,
+      "fixtures_sha256": {
+        "EngineIndependentReview.cs": "c4a04602f8d923594991174bbdf5510f45161ad6396367b714058ca0a73c20dd"
+      },
+      "windows_result": "pending"
+    },
+    "ui": {
+      "cases_discovered": 17,
+      "fixtures_sha256": {
+        "BulkUiTests.cs": "72d9c95abe0b7f353296c7ce9a2f17cd9530db6e1b06cefc4f834def42ddb464",
+        "UiTestsWp1.cs": "0cd16262c2715dfb45f7c683a40051e026373f419460cb9e1ff51a780b6e7d16",
+        "UiTestsWp2.cs": "7e4e9726e63249da04624c32289dee8672fc67b77190544003e7ecb7db07bfcf",
+        "UiTestsWp3.cs": "b9d39577dfdd3297c0eee301cf471075c92a172f46a780261addb3f5afb1f516"
+      },
+      "windows_result": "pending",
+      "languages": [
+        "en",
+        "zh",
+        "ja",
+        "ko"
+      ],
+      "widths_dip": [
+        960,
+        1160,
+        1280,
+        1440,
+        1920
+      ],
+      "runner_sha256": "8a1e685a835f87167c619d5e3a7c59822ab3be86e14b125778a62fbd4e70641d"
+    },
+    "compile": {
+      "target": "NinjaTrader 8.1.9.3 / .NET Framework 4.8 / C# 7.3",
+      "windows_result": "pending"
+    },
+    "portable": {
+      "workflow": ".github/workflows/portable.yml",
+      "result": "see matching CI run"
+    },
+    "nt8_session": {
+      "procedure": "docs/SIM-TEST-PLAN.md",
+      "windows_result": "pending"
+    }
   },
-  "1": {
-   "label": "designed / documented only",
-   "credit": 0.1
-  },
-  "2": {
-   "label": "implemented, offline tests pass (fake accounts)",
-   "credit": 0.5
-  },
-  "3": {
-   "label": "offline PLUS verified on real NinjaTrader Simulator / prop-firm Sim accounts (SIM TEST build)",
-   "credit": 1.0
-  }
- },
- "targets": {
-  "demo": {
-   "name_en": "Copy to Demo / Simulator accounts",
-   "name_zh": "複製到 Demo／模擬帳戶",
-   "ready_when": "every item with must=true is at level 3, and there is no open P0 safety defect"
-  },
-  "prop": {
-   "name_en": "Copy to prop-firm simulated accounts (evaluation / demo only)",
-   "name_zh": "複製到 Prop Firm 模擬帳戶（僅評估／Demo）",
-   "ready_when": "demo target ready, plus prop-only items at level 3, plus a rule review per firm by the user (never certified by this software)"
-  }
- },
- "safety_gates": [
-  {
-   "id": "issue-3",
-   "status": "open",
-   "targets": [
-    "demo",
-    "prop"
-   ],
-   "evidence": "Basic shared-OCO safety on the integrated candidate is not accepted on real NinjaTrader. PR #22 supersedes the historical missing waiting-group implementation; synthetic tests alone do not accept provider cancellation behavior. Multi-group allocation is not silently removed from scope."
-  },
-  {
-   "id": "issue-4",
-   "status": "open",
-   "targets": [
-    "demo",
-    "prop"
-   ],
-   "evidence": "Per-account provider threads, accepted callback retention and close races remain unaccepted on real NinjaTrader for the integrated candidate. Two followers still exercise this boundary; healthy timing is not stalled-provider isolation proof."
-  },
-  {
-   "id": "issue-7",
-   "status": "open",
-   "targets": [
-    "demo",
-    "prop"
-   ],
-   "evidence": "Historical real-NT evidence is pinned to older candidates. Source d70b8a49ceeb87e2207fe5c9811203723ea7f0edae90d18ebeab334a10e210a5 has compiled and run offline suites on the VM, not completed the exact-candidate real-provider must-have matrix."
-  },
-  {
-   "id": "issue-9",
-   "status": "open",
-   "targets": [
-    "demo",
-    "prop"
-   ],
-   "evidence": "ExplicitManualFlatReconciliationAvailable still fails on the integrated candidate. Position=0, visible terminal orders or ordinary unlock do not resolve an ambiguous accepted Flatten or the attached owned ledger; no reviewed end-to-end confirmed-flat recovery path exists."
-  }
- ],
- "items": [
-  {
-   "id": "copy_core",
-   "group": "Core copying",
-   "en": "Leader to followers: entry, exit, cancel, modify; short and long",
-   "zh": "Leader 跟單：入場、平倉、取消、改單；做多做空",
-   "weight": 14,
-   "level": 3,
-   "must": true,
-   "targets": [
-    "demo",
-    "prop"
-   ],
-   "evidence": "Real NT on the current build (2026-10-13): Buy/Sell market round trips, a passive Limit copied and its cancel mirrored, exit copied to the follower that was not flattened. Only two follower accounts, only Limit and Market orders, MNQ only. StopMarket entries and a real multi-lot partial fill were not seen. Real NT 2026-10-15 (6 Tradeify sim followers): a leader Limit copied to all, price changed once and then 3 times quickly (every follower followed each Change, final price equal), cancelled -> all cancelled.",
-   "ach_en": "Core copy: entry / exit / cancel / modify",
-   "ach_zh": "核心跟單：入場／平倉／取消／改單",
-   "ach_ja": "コアコピー：エントリー／決済／取消／変更",
-   "ach_ko": "핵심 복사: 진입／청산／취소／정정"
-  },
-  {
-   "id": "ratio_cap",
-   "group": "Core copying",
-   "en": "Per-account Ratio and max-lot cap, over-cap entry skipped",
-   "zh": "每戶 Ratio 同最大手數，超過上限唔落單",
-   "weight": 6,
-   "level": 3,
-   "must": true,
-   "targets": [
-    "demo",
-    "prop"
-   ],
-   "evidence": "Real NT: Buy 2 above a 1-lot cap sent nothing to either follower. Ratio 1 only on real NT; fractional ratios are offline.",
-   "ach_en": "Per-account Ratio + max-lot cap",
-   "ach_zh": "每戶 Ratio ＋ 最大手數",
-   "ach_ja": "口座ごとの比率＋最大枚数",
-   "ach_ko": "계좌별 비율＋최대 수량"
-  },
-  {
-   "id": "exit_nolock",
-   "group": "Core copying",
-   "en": "Leader exit with nothing to close does not lock a flat follower",
-   "zh": "Leader 平倉但 follower 冇倉，唔會鎖死",
-   "weight": 6,
-   "level": 3,
-   "must": true,
-   "targets": [
-    "demo",
-    "prop"
-   ],
-   "evidence": "Reproduced offline (needs 2 prior round trips), fixed, replayed on real NT.",
-   "ach_en": "No lock-up on a flat follower",
-   "ach_zh": "Follower 無持倉時不會鎖定",
-   "ach_ja": "無ポジションのフォロワーはロックしない",
-   "ach_ko": "무포지션 팔로워는 잠그지 않음"
-  },
-  {
-   "id": "flat_one",
-   "group": "Core copying",
-   "en": "Per-account Flat button (one account only, confirmation, never retried)",
-   "zh": "每帳戶獨立 Flat 按鈕（只平一戶、要確認、唔重試）",
-   "weight": 8,
-   "level": 3,
-   "must": true,
-   "targets": [
-    "demo",
-    "prop"
-   ],
-   "evidence": "Real NT (2 sessions): Flat on one follower; the other kept copying; that account's working orders cancelled. Also with a stop and target (same OCO id) still working: both cancelled, account closed, other follower unaffected. A Flat the provider rejects and a disconnect during Flat are not tested on real NT.",
-   "ach_en": "Flat button on every account",
-   "ach_zh": "每個帳戶獨立 Flat 按鈕",
-   "ach_ja": "各口座の決済ボタン",
-   "ach_ko": "계좌별 청산 버튼"
-  },
-  {
-   "id": "flat_all",
-   "group": "Core copying",
-   "en": "Flatten selected / all, with confirmation naming accounts",
-   "zh": "批量／全部 Flatten，確認框列出帳戶",
-   "weight": 4,
-   "level": 3,
-   "must": true,
-   "targets": [
-    "demo",
-    "prop"
-   ],
-   "evidence": "Real NT 2026-10-14, source c9fbf2cb3005, 11 prop-firm sim followers: leader SL rejected by NT so its OCO TP was cancelled; followers mirrored, each locked '1 lot UNPROTECTED'. Flatten all asked once, named every account (19 incl. Sim101/Playback/Backtest/max-loss accounts), all 11 confirmed flat in 4 s, Stop then went DISARMED without an NT restart (it used to need one). Playback101/Backtest returned 'FLATTEN FAILED: Connection' (not connected) and were logged, not retried. Per-account Flat with a TP+SL working: both cancelled, flat confirmed in 3 s. Real NT 2026-10-15, source bfc8a2531acf (rival bug check, Replikanto 1.7.1.0): with a 1-lot follower position, the Flatten confirmation answered No, closed with the window X (WM_CLOSE) and dismissed with Esc left the position and orders unchanged; only Yes sent the Close (filled, flat in 3-4 s). A second Flat on an already-flat account sent nothing new to the provider.",
-   "ach_en": "Flatten selected / all",
-   "ach_zh": "批量／全部 Flatten",
-   "ach_ja": "選択／全口座の Flatten",
-   "ach_ko": "선택／전체 Flatten"
-  },
-  {
-   "id": "protect_tpsl",
-   "group": "Protection",
-   "en": "ATM / TP-SL exit mirroring with OCO between legs",
-   "zh": "ATM／TP-SL 出場跟隨，兩邊 OCO",
-   "weight": 8,
-   "level": 3,
-   "must": true,
-   "targets": [
-    "demo",
-    "prop"
-   ],
-   "evidence": "Real NT: leader Stop + Limit under one OCO id copied to both followers (Working), per-account Flat cancels them, and a leader MARKET exit closes the follower and cancels both once (after the market-exit fix). NOT covered on real NT: modify of price/quantity this session, a rejected stop, fractional multi-group OCO (#3), and a stop + target WITHOUT an OCO id (locks the account, open). Real NT 2026-10-15 (5 Tradeify sim followers): a lone leader stop with an OCO id is copied (was refused after a cancelled entry, fixed); leader stop moved twice -> each follower exactly 2 Changes (a Change storm of 140-350 Changes per follower was found and fixed); Stop + Limit under one OCO id: 6 Stops + 6 Limits working (leader + 5).",
-   "ach_en": "TP / SL mirroring + OCO",
-   "ach_zh": "TP／SL 跟隨 ＋ OCO",
-   "ach_ja": "TP／SL ミラー＋OCO",
-   "ach_ko": "TP／SL 미러링＋OCO"
-  },
-  {
-   "id": "locks",
-   "group": "Protection",
-   "en": "Fail-closed locks (unknown exposure, thrown Flatten, rejected stop), no auto-retry, explicit unlock",
-   "zh": "異常即鎖帳戶（未知倉位、Flatten 失敗、保護單被拒）、唔自動重試、要人手解鎖",
-   "weight": 8,
-   "level": 3,
-   "must": true,
-   "targets": [
-    "demo",
-    "prop"
-   ],
-   "evidence": "Real NT 2026-10-14 (11 followers): a max-loss Tradeify follower's copy was Rejected by the provider -> account locked 'Follower order rejected', exactly 1 Submit, no retry, no market fallback, the other follower filled. Rejected leader SL -> every follower locked with the unprotected-lot count. Lucid disconnect -> 5 Lucid accounts locked in under 1 s. Unlock refused while a daily-loss breach persisted. Offline: many cases + mutants.",
-   "ach_en": "Auto-lock on danger, no auto-retry",
-   "ach_zh": "異常自動鎖定帳戶，不會自動重試",
-   "ach_ja": "危険時は自動ロック、自動再試行なし",
-   "ach_ko": "위험 시 자동 잠금, 자동 재시도 없음"
-  },
-  {
-   "id": "disconnect",
-   "group": "Protection",
-   "en": "Disconnect / reconnect: lock, no catch-up, protection kept",
-   "zh": "斷線／重連：鎖定、唔補單、保護單保留",
-   "weight": 7,
-   "level": 3,
-   "must": true,
-   "targets": [
-    "demo",
-    "prop"
-   ],
-   "evidence": "Real NT 2026-10-14, 11 followers: Lucid connection dropped -> 5 Lucid followers locked in under 1 s; 6 Tradeify kept copying a Buy/Sell round trip; after reconnect no catch-up order was sent to Lucid and Stop went DISARMED (fixed: NT rebuilds today's filled history as new Order objects after a reconnect; they used to block Stop). Earlier: 1 lot + copied stop kept through a disconnect.",
-   "ach_en": "Disconnect / reconnect safe",
-   "ach_zh": "斷線重連安全",
-   "ach_ja": "切断／再接続は安全",
-   "ach_ko": "연결 끊김／재연결 안전"
-  },
-  {
-   "id": "partial_fill",
-   "group": "Protection",
-   "en": "Partial fills: exit sized to filled lots, shortfall never made up",
-   "zh": "部分成交：平倉按已成交手數、唔補差額",
-   "weight": 6,
-   "level": 2,
-   "must": true,
-   "targets": [
-    "demo",
-    "prop"
-   ],
-   "evidence": "Offline cases + mutant. Real partial fills not observed (sim fills whole).",
-   "ach_en": "Partial fills handled",
-   "ach_zh": "部分成交處理",
-   "ach_ja": "部分約定に対応",
-   "ach_ko": "부분 체결 처리"
-  },
-  {
-   "id": "frontier",
-   "group": "Protection",
-   "en": "Coherent fill frontier before protective resize (#2)",
-   "zh": "保護單改量前成交一致性 (#2)",
-   "weight": 5,
-   "level": 2,
-   "must": true,
-   "targets": [
-    "demo",
-    "prop"
-   ],
-   "evidence": "Quantity freeze + 150-combination sweep offline; full design open.",
-   "ach_en": "Fill frontier before resize (#2)",
-   "ach_zh": "改量前成交一致 (#2)",
-   "ach_ja": "数量変更前の約定一致 (#2)",
-   "ach_ko": "수량 변경 전 체결 일치 (#2)"
-  },
-  {
-   "id": "isolation",
-   "group": "Protection",
-   "en": "One stalled follower cannot freeze the others; clean Dispose (#4)",
-   "zh": "一戶卡住唔影響其他；安全關閉 (#4)",
-   "weight": 5,
-   "level": 2,
-   "must": true,
-   "targets": [
-    "demo",
-    "prop"
-   ],
-   "evidence": "Per-account dispatcher offline (10/20/30 fake). Real NT with 11 followers: one rejected follower and 5 disconnected followers never delayed the others' submits (same 6 ms window). A truly stalled provider call was not reproduced on real NT.",
-   "ach_en": "One stuck account never freezes others (#4)",
-   "ach_zh": "單一帳戶停滯不影響其他帳戶 (#4)",
-   "ach_ja": "1口座の停滞が他口座を止めない (#4)",
-   "ach_ko": "한 계좌의 정체가 다른 계좌를 멈추지 않음 (#4)"
-  },
-  {
-   "id": "scale_real",
-   "group": "Scale",
-   "en": "10-30 accounts on real NinjaTrader (latency, UI)",
-   "zh": "真 NT 跑 10-30 個帳戶（延遲、介面）",
-   "weight": 7,
-   "level": 3,
-   "must": true,
-   "targets": [
-    "demo",
-    "prop"
-   ],
-   "evidence": "Real NT 2026-10-14: 1 Simulator leader + 11 prop-firm sim followers (5 Lucid, 6 Tradeify) on MNQ, Market + Limit + Stop, TP/SL OCO. Leader fill to follower Submit: all 11 within 6 ms of each other; follower fills 0.9-1.2 s after the leader fill (sim provider). Not measured: 20-30 accounts, multi-monitor DPI. Real NT 2026-10-15, source bfc8a2531acf: 10 prop-firm sim followers (4 Lucid, 6 Tradeify) MNQ Buy 1 / Sell 1 round trip, every follower exactly 2 orders (entry + exit), all filled, 0 open positions / orders afterwards. 2026-10-17: label narrowed to what was run (10-11 followers); the level stays 3 for the measured scope, 20-30 accounts remain listed as not proved (README limits).",
-   "ach_en": "10-11 accounts on real NT (20-30 not yet)",
-   "ach_zh": "真實 NT 測試 10–11 個帳戶（20–30 個尚未測試）",
-   "ach_ja": "実機 NT で 10–11 口座（20–30 は未実施）",
-   "ach_ko": "실제 NT에서 10–11 계좌（20–30은 아직）"
-  },
-  {
-   "id": "ui",
-   "group": "Usability",
-   "en": "Dashboard: dense table, per-row Tgt/DLL/Ratio/ATM/OFF/Flat, bulk edit, lock reasons, logs",
-   "zh": "介面：緊湊表格、每行設定、批量改、鎖定原因、Log",
-   "weight": 5,
-   "level": 3,
-   "must": false,
-   "targets": [
-    "demo",
-    "prop"
-   ],
-   "evidence": "45 offline UI cases; used on real NT. Real DPI / IME / paste untested (#8). 2026-10-15 real NT: closed / disconnected accounts no longer listed; P/L green / red verified by pixel colour on both tabs; account-name column hidden by default with an automatic alias.",
-   "ach_en": "Dashboard (table, bulk edit, lock reasons)",
-   "ach_zh": "介面（表格、批量改、鎖定原因）",
-   "ach_ja": "ダッシュボード（表、一括編集、ロック理由）",
-   "ach_ko": "대시보드（표, 일괄 편집, 잠금 사유）"
-  },
-  {
-   "id": "risk_limits",
-   "group": "Risk",
-   "en": "Per-account daily target and daily loss limit with one-click OFF",
-   "zh": "每戶每日目標／虧損上限、一鍵 OFF",
-   "weight": 5,
-   "level": 3,
-   "must": true,
-   "targets": [
-    "demo",
-    "prop"
-   ],
-   "evidence": "Real NT 2026-10-14: DLL 5 on one Tradeify follower latched 'Daily loss' (Start refused for it, others unaffected); unlock refused while the loss persisted; after DLL was set back to 0 the unlock went through. Daily TARGET latch is offline-only (P/L never reached +5 during the test). Real NT 2026-10-15, source bfc8a2531acf: the daily TARGET latch fired on a Lucid sim follower ('Target hit'); with the new opt-in 'Flat at limit' (Tgt 5 / DLL 5) a 1-lot MNQ copy hit 'Daily loss' 4 s after entry, exactly one Flatten request was sent, flat confirmed 4 s later, the leader's later exit was ignored (nothing to close), never retried. Unlock refused while the limit still applied, accepted after Tgt/DLL were set to 0.",
-   "ach_en": "Daily target / loss limit per account",
-   "ach_zh": "每戶每日目標／虧損上限",
-   "ach_ja": "口座ごとの日次目標／損失上限",
-   "ach_ko": "계좌별 일일 목표／손실 한도"
-  },
-  {
-   "id": "restart",
-   "group": "Recovery",
-   "en": "Journal and verified restart recovery (#6) - shelved",
-   "zh": "Journal 同重啟恢復 (#6)：擱置",
-   "weight": 5,
-   "level": 1,
-   "must": false,
-   "targets": [
-    "demo",
-    "prop"
-   ],
-   "evidence": "Latches persist across restart (seen on real NT). Position/ledger recovery not built.",
-   "ach_en": "Restart recovery (#6, shelved)",
-   "ach_zh": "重啟恢復 (#6，擱置)",
-   "ach_ja": "再起動からの復旧（#6、保留）",
-   "ach_ko": "재시작 복구 (#6, 보류)"
-  },
-  {
-   "id": "divergence",
-   "group": "Risk",
-   "en": "Reaction to divergence: flatten once (#12)",
-   "zh": "反向時平倉一次 (#12)",
-   "weight": 3,
-   "level": 1,
-   "must": false,
-   "targets": [
-    "prop"
-   ],
-   "evidence": "Setting stored only; engine never flattens by itself.",
-   "ach_en": "Flatten once on divergence (#12)",
-   "ach_zh": "反向時平倉一次 (#12)",
-   "ach_ja": "乖離時に一度だけ Flatten (#12)",
-   "ach_ko": "괴리 시 한 번 Flatten (#12)"
-  },
-  {
-   "id": "adopt",
-   "group": "Risk",
-   "en": "Adopt an existing follower position (#11)",
-   "zh": "承接 follower 現有倉位 (#11)",
-   "weight": 2,
-   "level": 0,
-   "must": false,
-   "targets": [
-    "prop"
-   ],
-   "evidence": "Not built.",
-   "ach_en": "Adopt existing position (#11)",
-   "ach_zh": "承接現有倉位 (#11)",
-   "ach_ja": "既存ポジションの引き継ぎ (#11)",
-   "ach_ko": "기존 포지션 인수 (#11)"
-  },
-  {
-   "id": "selfmanaged",
-   "group": "Risk",
-   "en": "Self-managed TP/SL per account (#10)",
-   "zh": "每戶自管 TP/SL (#10)",
-   "weight": 2,
-   "level": 0,
-   "must": false,
-   "targets": [
-    "prop"
-   ],
-   "evidence": "Not started.",
-   "ach_en": "Self-managed TP/SL (#10)",
-   "ach_zh": "每戶自管 TP/SL (#10)",
-   "ach_ja": "口座ごとの自己管理 TP/SL (#10)",
-   "ach_ko": "계좌별 자체 TP/SL (#10)"
-  },
-  {
-   "id": "package",
-   "group": "Release",
-   "en": "Installer / compiled release, release hold lifted by a reviewed decision",
-   "zh": "安裝包／編譯版本、經覆核解除交易封鎖",
-   "weight": 6,
-   "level": 1,
-   "must": true,
-   "targets": [
-    "demo",
-    "prop"
-   ],
-   "evidence": "Only a SIM TEST build with an operator allow-list exists; default build is still held; no installer. 2026-10-15: KINFXTradeCopier-SIMTEST.zip (release v0.2.0-simtest-alpha asset) exported by NinjaTrader 8.1.8.3 itself and re-imported through Tools > Import on the same NT (trusted-source, replace and restart prompts); the .cs inside is byte-identical to the tagged source plus the SIM TEST define line. Still no installer for the default build.",
-   "ach_en": "Installer + reviewed release",
-   "ach_zh": "安裝包 ＋ 覆核後發佈",
-   "ach_ja": "インストーラー＋レビュー後のリリース",
-   "ach_ko": "설치 프로그램＋검토 후 릴리스"
-  },
-  {
-   "id": "firm_rules",
-   "group": "Release",
-   "en": "Prop-firm rule compliance (per firm, per phase)",
-   "zh": "各 Prop Firm 規則合規",
-   "weight": 5,
-   "level": 0,
-   "must": true,
-   "targets": [
-    "prop"
-   ],
-   "evidence": "Deliberately out of scope: the software never certifies compliance; the user must read each firm's rules.",
-   "ach_en": "Prop-firm rule check (never certified)",
-   "ach_zh": "Prop Firm 規則檢查（本軟件不作認證）",
-   "ach_ja": "Prop Firm ルール確認（本ソフトは認証しない）",
-   "ach_ko": "Prop Firm 규칙 확인（본 소프트웨어는 인증하지 않음）"
-  }
- ]
+  "results": "Match source and fixture hashes to .artifacts/<run>/result.json",
+  "historical_only": [
+    "docs/EVIDENCE.json",
+    "docs/BASELINE-2026-10-14.json"
+  ]
 }

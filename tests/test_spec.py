@@ -37,6 +37,12 @@ class ExactResearchKernel(unittest.TestCase):
         self.assertEqual(hashlib.sha256(path.read_bytes()).hexdigest(),
                          'f9974ad29b5ef6ba7619434a47d0b97597fc9b15f9a5c8e9c7a589176875a024')
 
+    def test_all_research_inputs_remain_independent_of_runtime_claims(self):
+        for suite in ('review388', 'minimal4', 'independent40'):
+            fixtures = json.loads((SPEC / (suite + '.json')).read_bytes())
+            self.assertTrue(all(isinstance(row['input'], list) for row in fixtures))
+            self.assertFalse(any('windows_result' in row for row in fixtures))
+
 class ReviewedSafety(unittest.TestCase):
     pass
 

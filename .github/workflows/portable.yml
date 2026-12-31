@@ -19,38 +19,22 @@ jobs:
       - uses: actions/setup-python@ece7cb06caefa5fff74198d8649806c4678c61a1 # v6.3.0
         with:
           python-version: ${{ matrix.python }}
-      - name: Locate the Framework compiler for the optional hold tests
-        if: runner.os == 'Windows'
-        shell: pwsh
-        run: |
-          # FrameworkBehaviorHoldTests compiles extracted entries with the installed Framework csc and
-          # its mscorlib. Without that compiler the class must stay skipped, so only export the two
-          # variables when the compiler is really here.
-          $csc = Join-Path $env:WINDIR 'Microsoft.NET\Framework64\v4.0.30319\csc.exe'
-          if (-not (Test-Path -LiteralPath $csc)) {
-            Write-Host 'Framework csc.exe not present; optional hold tests stay skipped.'
-            exit 0
-          }
-          $scratch = Join-Path $env:RUNNER_TEMP ('kinfx-hold-' + [guid]::NewGuid().ToString('N'))
-          New-Item -ItemType Directory -Path $scratch | Out-Null
-          "KINFX_HOLD_CSC=$csc" | Out-File -FilePath $env:GITHUB_ENV -Append -Encoding utf8
-          "KINFX_HOLD_SCRATCH=$scratch" | Out-File -FilePath $env:GITHUB_ENV -Append -Encoding utf8
-          Write-Host "Hold tests enabled with $csc"
       - name: Stdlib checks only — no NT8 or broker
         run: python -B -m unittest discover -s tests -p 'test_*.py' -v
       - name: Language table, public verifier and progress sync
         shell: bash
         run: |
+          python -B scripts/engine_guard.py --check 7655d4b0a0447f3efbb11c8d3faf845d1f95a87e8f440e6cbfaf4bd16a737b96
           python -B scripts/gen_lang.py --check
           python -B scripts/offline.py verify
           python -B scripts/progress.py --check
-      - name: Parse install-simtest.ps1 with Windows PowerShell
+      - name: Parse install.ps1 with Windows PowerShell
         if: runner.os == 'Windows'
         shell: powershell
         run: |
           $tokens = $null
           $errors = $null
-          $path = (Resolve-Path 'scripts\install-simtest.ps1').Path
+          $path = (Resolve-Path 'scripts\install.ps1').Path
           $null = [System.Management.Automation.Language.Parser]::ParseFile($path, [ref]$tokens, [ref]$errors)
           if ($errors.Count -gt 0) {
             [Console]::Error.WriteLine(($errors | Out-String))

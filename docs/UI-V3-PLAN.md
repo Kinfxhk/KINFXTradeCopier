@@ -1,3 +1,5 @@
+> **Archive** · This document describes an earlier revision. For V2 use the [build guide](BUILD.md), [operating guide](SAFETY-HOLD.md) and [verification matrix](TEST-MATRIX.md).
+
 # KINFX Trade Copier — UI v3 plan (for worker agents)
 
 Base commit: `07d358d` on branch `feat/ui-v3` (repo `KINFXTradeCopier-final`).

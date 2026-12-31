@@ -38,7 +38,7 @@ public static class CompilerHost
     }
     static int Compile(string mode,string sourcesFile,string referencesFile,string output)
     {
-        if(mode!="full"&&mode!="plain")throw new ArgumentException("mode rejected");
+        if(mode!="full"&&mode!="plain"&&mode!="ui-host")throw new ArgumentException("mode rejected");
         var parse=new CSharpParseOptions(LanguageVersion.CSharp7_3);
         var trees=File.ReadAllLines(sourcesFile).Select(p=>CSharpSyntaxTree.ParseText(File.ReadAllText(p),parse,Path.GetFileName(p))).ToArray();
         // Inspect decoded directives, including Unicode-escaped identifiers, before opening output.
@@ -54,7 +54,7 @@ public static class CompilerHost
         if(mode!="full")foreach(var p in File.ReadAllLines(referencesFile))
             if(!new[]{"mscorlib.dll","System.dll","System.Core.dll","System.Xml.dll","System.Xml.Linq.dll"}.Contains(Path.GetFileName(p),StringComparer.OrdinalIgnoreCase))throw new InvalidOperationException("runtime reference rejected");
         var options=new CSharpCompilationOptions(mode=="full"?OutputKind.DynamicallyLinkedLibrary:OutputKind.ConsoleApplication,
-            optimizationLevel:OptimizationLevel.Debug, mainTypeName:mode=="full"?null:"CompilerCaseRunner", allowUnsafe:false);
+            optimizationLevel:OptimizationLevel.Debug, mainTypeName:mode=="full"?null:mode=="ui-host"?"UiTestRunner":"CompilerCaseRunner", allowUnsafe:false);
         var c=CSharpCompilation.Create(Path.GetFileNameWithoutExtension(output),trees,refs,options);
         using(var stream=new FileStream(output,FileMode.CreateNew,FileAccess.Write)) {
             var result=c.Emit(stream);

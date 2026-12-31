@@ -1,3 +1,5 @@
+> **Archive** · This document describes an earlier revision. For V2 use the [build guide](BUILD.md), [operating guide](SAFETY-HOLD.md) and [verification matrix](TEST-MATRIX.md).
+
 # Offline status and what needs a real environment / 離線進度與仍需真環境
 
 Source `28bc4bb3bc47` (2026-10-13; also reproduced on the Windows VM) · engine runner 207 PASS / 0 FAIL · dashboard UI 45 PASS · pure 32/32 · independent 24 PASS / 1 known FAIL ([#6](https://github.com/Kinfxhk/KINFXTradeCopier/issues/6), shelved) · Python 459 OK · full AddOn compile-only OK. Completion estimate and what is still only offline: see the progress bar in the [README](../README.md).
