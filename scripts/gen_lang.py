@@ -50,6 +50,8 @@ def validate(rows):
         if r['en'] in seen:
             raise SystemExit('duplicate key: ' + r['en'][:60])
         seen.add(r['en'])
+        if re.search('[嘅咗唔係冇啲]', r['zh']):
+            raise SystemExit('use written Traditional Chinese: ' + r['en'][:60])
         for lang in ('zh', 'ja', 'ko'):
             if not r[lang].strip():
                 raise SystemExit('empty %s: %s' % (lang, r['en'][:60]))
@@ -57,26 +59,16 @@ def validate(rows):
                 raise SystemExit('placeholder mismatch %s: %s' % (lang, r['en'][:60]))
 
 
-# Sentences that only exist in the SIM TEST build are compiled only there, so the default build carries none of their text
-# (the production-hold guard asserts that "SIM TEST:" never appears in the default build).
-SIM_ONLY = re.compile(r'^(SIM TEST|DRY RUN|Dry run)|DRY RUN would send')
-
-
 def render(rows):
     def line(r):
         return '            t[%s] = new[] { %s, %s, %s };' % (lit(r['en']), lit(r['zh']), lit(r['ja']), lit(r['ko']))
-    common = [line(r) for r in rows if not SIM_ONLY.search(r['en'])]
-    sim = [line(r) for r in rows if SIM_ONLY.search(r['en'])]
-    body = common + (['#if KINFX_SIM_TEST'] + sim + ['#endif'] if sim else [])
+    body = [line(r) for r in rows]
     block = TEMPLATE.read_text(encoding='utf-8').replace('//@@ROWS@@', '\n'.join(body))
     return block.rstrip('\n') + '\n'
 
 
 def main():
     rows = json.loads(DATA.read_text(encoding='utf-8'))
-    # Work-package additions (i18n/strings.wp1.json ...) are merged after the main table; a duplicate English key is an error.
-    for extra in sorted(DATA.parent.glob('strings.wp*.json')):
-        rows += json.loads(extra.read_text(encoding='utf-8'))
     validate(rows)
     block = render(rows)
     raw = SRC.read_bytes()

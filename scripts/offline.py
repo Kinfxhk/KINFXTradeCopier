@@ -78,13 +78,54 @@ def case_names(text):
     return re.findall(r'\bstatic\s+void\s+([A-Za-z_]\w*)\s*\(\s*\)\s*\{', text)
 
 
+class ManifestError(ValueError):
+    pass
+
+
+FIXTURES = {'pure': ['RiskTests.cs'], 'engine': ['EngineTests.cs', 'EngineSafetyTests.cs'],
+            'independent': ['EngineIndependentReview.cs'],
+            'ui': ['BulkUiTests.cs', 'UiTestsWp1.cs', 'UiTestsWp2.cs', 'UiTestsWp3.cs']}
+
+
+def fixture_manifest(files):
+    manifest = {}
+    for fixture in sum(FIXTURES.values(), []):
+        raw = files.get('tests/' + fixture, b'')
+        names = case_names(raw.decode('utf-8-sig'))
+        if not names or len(set(names)) != len(names):
+            raise ManifestError('empty or duplicate test suite: ' + fixture)
+        manifest[fixture] = {'names': names, 'sha256': digest(raw)}
+    return manifest
+
+
+def check_snapshot(report, snapshot):
+    if any(not p.is_file() or digest(p.read_bytes()) != report['source_sha256']
+           for p in (ROOT / SOURCE, snapshot)):
+        raise ManifestError('production source changed during run')
+    for name, sha in report.get('repository_inputs', {}).items():
+        if not (ROOT / name).is_file() or digest((ROOT / name).read_bytes()) != sha:
+            raise ManifestError('repository input changed: ' + name)
+    for path, sha in report.get('input_hashes', {}).items():
+        if not (snapshot.parent / path).is_file() or digest((snapshot.parent / path).read_bytes()) != sha:
+            raise ManifestError('compiled input changed: ' + path)
+    expected = []
+    for fixture, item in report.get('manifest', {}).items():
+        path = ROOT / 'tests' / fixture
+        if not path.is_file() or digest(path.read_bytes()) != item['sha256']:
+            raise ManifestError('fixture changed: ' + fixture)
+        expected.extend((fixture, name) for name in item['names'])
+    if report['mode'] not in ('compile', 'tour') and (not expected or expected != [(c['fixture'], c['case']) for c in report['cases']]):
+        raise ManifestError('executed case manifest mismatch')
+
+
 def case_directory(folder, index):
     return folder / ('c' + str(index).zfill(3))
 
 
 def parser():
     p = argparse.ArgumentParser(description=__doc__)
-    p.add_argument('mode', choices=('verify', 'pure', 'engine', 'enginesim', 'puresim', 'independent', 'compile', 'compilesim'))
+    p.add_argument('mode', choices=('verify', 'pure', 'engine', 'independent', 'compile', 'ui', 'tour'))
+    p.add_argument('--output', type=Path, default=ROOT / 'docs/screenshots', help='tour image directory')
     p.add_argument('--nt-bin', type=Path, help='read-only installed NinjaTrader bin directory')
     p.add_argument('--artifacts-root', type=Path, default=ROOT, help='parent of unique .artifacts/ outputs')
     return p
@@ -164,7 +205,7 @@ def compile_artifact(tools, folder, sources, mode, references=None):
     sources_file, refs_file = folder / 'sources.txt', folder / 'references.txt'
     sources_file.write_text('\n'.join(str(p.resolve()) for p in sources), encoding='utf-8')
     refs_file.write_text('\n'.join(str(p.resolve()) for p in (references or tools['framework_refs'])), encoding='utf-8')
-    output = folder / ('artifact.dll' if mode in ('full', 'fullsim') else 'artifact.exe')
+    output = folder / ('artifact.dll' if mode == 'full' else 'artifact.exe')
     cmd = [tools['CompilerHost'], tools['nt_bin'], mode, sources_file, refs_file, output]
     if command(cmd, folder, 'compile') != 0:
         raise ValueError('artifact compilation failed; private diagnostics retained')
@@ -179,42 +220,116 @@ def audit_artifact(tools, folder, exe):
 
 
 def runtime_status(code):
-    return {0: 'PASS', 1: 'FAIL', 124: 'HARNESS_TIMEOUT'}.get(code, 'HARNESS_CRASH')
+    return {0: 'PASS', 1: 'FAIL', 3: 'MISMATCH', 124: 'HARNESS_TIMEOUT'}.get(code, 'HARNESS_CRASH')
 
 
 def execute_case(tools, folder, exe, name):
     # Audit AGAIN immediately before EACH process, even when bytes were audited previously.
     artifact_hash = digest(exe.read_bytes())
     passed = audit_artifact(tools, folder, exe)
-    if not passed or digest(exe.read_bytes()) != artifact_hash:
+    if digest(exe.read_bytes()) != artifact_hash:
+        raise ManifestError('artifact changed during audit')
+    if not passed:
         return {'case': name, 'exit_code': 2, 'audit_passed': False, 'artifact_sha256': artifact_hash, 'status': 'HARNESS_REJECT'}
     code = command([exe, name], folder, 'runtime', timeout=30)
     return {'case': name, 'exit_code': code, 'audit_passed': True, 'artifact_sha256': artifact_hash,
             'status': runtime_status(code)}
 
 
-def pure_extra_source():
-    return '''using System; using NinjaTrader.NinjaScript.AddOns.Kinfx;
-class CompilerPureExtra {
- static void DashboardCommandsRemainHeld() {
-  foreach(string command in new[]{"start","flattenSelected","flattenAll","batch"})
-   if(DashboardSafety.CanExecute(command))throw new Exception("command escaped hold");
-  if(!DashboardSafety.CanExecute("refresh"))throw new Exception("read-only refresh refused");
- }
-}'''
-
-
-def runner_source(class_name):
-    return '''using System; using System.Reflection;
+def runner_source(class_name, names):
+    expected = ','.join('"' + n + '"' for n in names)
+    return '''using System; using System.Reflection; using System.Linq;
 class CompilerCaseRunner {
  static int Main(string[] args) {
-  try { if(args.Length!=1)throw new Exception("one case required");
-   var m=typeof(''' + class_name + ''').GetMethod(args[0],BindingFlags.Static|BindingFlags.NonPublic);
-   if(m==null||m.GetParameters().Length!=0)throw new Exception("unknown case");
+  try {
+   if(args.Length!=1)return 2;
+   var expected=new string[]{''' + expected + '''};
+   var type=typeof(''' + class_name + ''');
+   var cases=type.GetMethods(BindingFlags.Static|BindingFlags.NonPublic|BindingFlags.Public|BindingFlags.DeclaredOnly)
+       .Where(x=>x.ReturnType==typeof(void)&&x.GetParameters().Length==0&&!x.Name.StartsWith("<")).ToArray();
+   if(cases.Length==0||expected.Length!=cases.Length||!cases.All(x=>expected.Contains(x.Name)))return 3;
+   var m=cases.SingleOrDefault(x=>x.Name==args[0]);if(m==null)return 3;
    m.Invoke(null,null);Console.WriteLine("PASS "+args[0]);return 0;
-  } catch(Exception ex) {Console.WriteLine("FAIL "+args[0]);System.IO.File.WriteAllText("case-failure.txt",(ex.InnerException??ex).ToString());return 1;}
+  } catch(TargetInvocationException ex) {
+   Console.WriteLine("FAIL "+args[0]);System.IO.File.WriteAllText("case-failure.txt",(ex.InnerException??ex).ToString());return 1;
+  } catch(Exception ex){System.IO.File.WriteAllText("runner-error.txt",ex.ToString());return 2;}
  }
 }'''
+
+
+def wpf_references(tools):
+    fw = tools['framework']
+    refs = tools['framework_refs'] + [fw / 'WPF' / (n + '.dll') for n in
+                                      ('WindowsBase', 'PresentationCore', 'PresentationFramework')]
+    refs += [fw / (n + '.dll') for n in ('System.Xaml', 'System.ComponentModel.DataAnnotations')]
+    return refs + [tools['nt_bin'] / (n + '.dll') for n in ('NinjaTrader.Core', 'NinjaTrader.Gui')]
+
+
+def ui_results(output, expected, code):
+    if code not in (0, 1):
+        if code == 3:
+            raise ManifestError('WPF case discovery mismatch')
+        raise ValueError('UI host failed: ' + runtime_status(code))
+    cases = []
+    for status, suite, name in re.findall(r'^(PASS|FAIL) (\w+)\.(\w+)$', output, re.M):
+        cases.append({'fixture': suite + '.cs', 'case': name, 'status': status})
+    passed = sum(c['status'] == 'PASS' for c in cases)
+    failed = len(cases) - passed
+    summary = f'TOTAL pass={passed} fail={failed}'
+    if (not cases or expected != [Path(c['fixture']).stem + '.' + c['case'] for c in cases]
+            or not output.rstrip().endswith(summary) or code != int(failed > 0)):
+        raise ManifestError('incomplete or inconsistent UI results')
+    return cases
+
+
+def run_ui(tools, snapshot, report, args):
+    folder = snapshot.parent
+    files = {'tests/' + f: (ROOT / 'tests' / f).read_bytes() for f in sum(FIXTURES.values(), [])}
+    manifest = fixture_manifest(files)
+    report['manifest'] = {f: manifest[f] for f in FIXTURES['ui']}
+    report['input_hashes'] = {}
+
+    def stage(relative):
+        src = ROOT / relative
+        dest = folder / src.name
+        dest.write_bytes(src.read_bytes())
+        report['input_hashes'][dest.name] = digest(dest.read_bytes())
+        report.setdefault('repository_inputs', {})[relative] = report['input_hashes'][dest.name]
+        return dest
+
+    host_folder = folder / 'host'
+    host_folder.mkdir()
+    host = compile_artifact(tools, host_folder, [stage('tests/UiTestRunner.cs')], 'ui-host')
+    sources = [snapshot] + [stage('tests/' + f) for f in FIXTURES['ui']]
+    if args.mode == 'tour':
+        sources += [stage('docs/screenshots/' + f) for f in ('Tour.cs', 'Screenshots.cs')]
+    artifact = compile_artifact(tools, folder, sources, 'full', wpf_references(tools))
+    report['artifact_sha256'] = digest(artifact.read_bytes())
+    report['host_sha256'] = digest(host.read_bytes())
+    expected = [Path(f).stem + '.' + n for f, item in report['manifest'].items() for n in item['names']]
+    manifest_path = folder / 'cases.txt'
+    manifest_path.write_text('\n'.join(expected), encoding='ascii')
+    target = args.output.resolve()
+    option = '--tour=' + str(target) if args.mode == 'tour' else manifest_path
+    code = command([host, tools['nt_bin'], artifact, option], folder, 'ui', timeout=600)
+    if digest(artifact.read_bytes()) != report['artifact_sha256'] or digest(host.read_bytes()) != report['host_sha256']:
+        raise ManifestError('WPF artifact changed during run')
+    output = (folder / 'ui.stdout.txt').read_text(encoding='utf-8')
+    if args.mode == 'tour':
+        if code or 'TOUR_OK 16' not in output:
+            raise ValueError('screenshot rendering failed')
+        for page in ('monitor', 'settings', 'logs', 'issues'):
+            for lang in ('en', 'zh', 'ja', 'ko'):
+                if not (target / f'tour-{page}-{lang}.png').read_bytes().startswith(b'\x89PNG\r\n\x1a\n'):
+                    raise ManifestError('missing or invalid tour image')
+        print('TOUR_OK 16', target)
+    else:
+        report['cases'] = ui_results(output, expected, code)
+        report['pass'] = sum(c['status'] == 'PASS' for c in report['cases'])
+        report['fail'] = len(report['cases']) - report['pass']
+        print(output.rstrip())
+    report['exit_code'] = code
+
 
 
 def verify():
@@ -228,20 +343,25 @@ def verify():
         if p.is_file():
             files[name] = p.read_bytes()
     findings = scan_public(files)
-    required = [SOURCE.as_posix(), 'tests/RiskTests.cs', 'tests/EngineTests.cs', 'tests/EngineSafetyTests.cs', 'tests/EngineIndependentReview.cs', 'tests/test_production_hold.py']
+    required = [SOURCE.as_posix(), 'tests/CompilerHost.cs', 'tests/RuntimeAudit.cs', 'tests/UiTestRunner.cs', 'docs/screenshots/Tour.cs',
+                'docs/screenshots/Screenshots.cs', 'scripts/install.ps1', 'scripts/pe_audit.py']
     findings += [{'path': x, 'reason': 'required-source-missing'} for x in required if x not in files]
     if findings:
         for f in findings:
             print('VERIFY_REJECT', f['path'], f['reason'])
-        return 1
-    # Sibling-owned lexical hold tests run without opt-in runtime environment variables.
-    env = dict(os.environ)
-    for key in ('KINFX_HOLD_SOURCE', 'KINFX_HOLD_RUNTIME', 'KINFX_HOLD_SCRATCH', 'KINFX_HOLD_CSC'):
-        env.pop(key, None)
-    env['PYTHONDONTWRITEBYTECODE'] = '1'
-    result = subprocess.run([sys.executable, '-m', 'unittest', 'discover', '-s', 'tests', '-p', 'test_production_hold.py'], cwd=ROOT, env=env, capture_output=True)
-    print('VERIFY_OK' if result.returncode == 0 else 'HOLD_TESTS_FAIL')
-    return 0 if result.returncode == 0 else 1
+        return 2
+    manifest = fixture_manifest(files)
+    for name in [SOURCE.as_posix()] + ['tests/' + f for f in manifest]:
+        source = files[name].decode('utf-8-sig')
+        if re.search(r'(?m)^\s*#\s*(?:define|undef)\b', source):
+            raise ValueError('source directive rejected: ' + name)
+    text = files[SOURCE.as_posix()].decode('utf-8-sig').replace('\r\n', '\n')
+    extract(text, 'pure')
+    extract(text, 'engine')
+    if (ROOT / SOURCE).read_bytes() != files[SOURCE.as_posix()]:
+        raise ManifestError('production source changed during verification')
+    print('VERIFY_OK', digest(files[SOURCE.as_posix()]), sum(len(m['names']) for m in manifest.values()), 'cases discovered')
+    return 0
 
 
 def main(argv=None):
@@ -260,12 +380,12 @@ def main(argv=None):
         snapshot = run / 'production.cs'
         snapshot.write_bytes(source_bytes)
         tools = build_tools(args.nt_bin, run)
-        if args.mode in ('compile', 'compilesim'):
-            fw = tools['framework']
-            refs = tools['framework_refs'] + [fw / 'WPF' / (n + '.dll') for n in ('WindowsBase', 'PresentationCore', 'PresentationFramework')]
-            refs += [fw / (n + '.dll') for n in ('System.Xaml', 'System.ComponentModel.DataAnnotations')]
-            refs += [args.nt_bin.resolve() / (n + '.dll') for n in ('NinjaTrader.Core', 'NinjaTrader.Gui')]
-            output = compile_artifact(tools, run, [snapshot], 'full' if args.mode == 'compile' else 'fullsim', refs)
+        if args.mode in ('compile', 'ui', 'tour'):
+            report['reference_sha256'] = {p.name: digest(p.read_bytes()) for p in wpf_references(tools)}
+        if args.mode in ('ui', 'tour'):
+            run_ui(tools, snapshot, report, args)
+        elif args.mode == 'compile':
+            output = compile_artifact(tools, run, [snapshot], 'full', wpf_references(tools))
             report['compile_only'] = True
             report['artifact_sha256'] = digest(output.read_bytes())
             report['references'] = metadata(output.read_bytes())['references']
@@ -273,80 +393,74 @@ def main(argv=None):
             codes = re.findall(r'\b(?:warning|error) (CS\d+):', diagnostics)
             report['diagnostic_counts'] = {code: codes.count(code) for code in sorted(set(codes))}
             report['exit_code'] = 0
-            print('COMPILE_ONLY_OK')
         else:
             text = source_bytes.decode('utf-8-sig').replace('\r\n', '\n')
-            body = extract(text, 'pure' if args.mode in ('pure', 'puresim') else 'engine')
+            body = extract(text, 'pure' if args.mode == 'pure' else 'engine')
             header = 'using System;using System.Collections.Generic;using System.Globalization;using System.IO;using System.Linq;using System.Threading;using System.Xml.Linq;'
-            if args.mode not in ('pure', 'puresim'):
+            if args.mode != 'pure':
                 header += 'using NinjaTrader.Cbi;'
             extracted = run / 'extracted.cs'
             extracted.write_text(header + '\nnamespace NinjaTrader.NinjaScript.AddOns.Kinfx {\n' + body + '\n}', encoding='utf-8')
             report['extracted_sha256'] = digest(extracted.read_bytes())
-            fixtures = ['RiskTests.cs'] if args.mode in ('pure', 'puresim') else ['EngineTests.cs', 'EngineSafetyTests.cs'] if args.mode in ('engine', 'enginesim') else ['EngineIndependentReview.cs']
-            report['fixture_sha256'] = {}
+            fixtures = FIXTURES[args.mode]
+            inputs = {'tests/' + f: (ROOT / 'tests' / f).read_bytes() for f in sum(FIXTURES.values(), [])
+                      if (ROOT / 'tests' / f).is_file()}
+            manifest = fixture_manifest(inputs)
+            report['manifest'] = {f: manifest[f] for f in fixtures}
+            report['input_hashes'] = {'extracted.cs': report['extracted_sha256']}
             for fixture in fixtures:
-                raw = (ROOT / 'tests' / fixture).read_bytes()
-                report['fixture_sha256'][fixture] = digest(raw)
-                fixture_text = raw.decode('utf-8-sig')
-                class_name = re.findall(r'\bclass\s+(RiskTests|EngineTests|EngineSafetyTests)\s*\{', fixture_text)[0]
-                names = case_names(fixture_text)
-                held = ('ProductionQuarantine', 'ProductionAllProvidersCannotEnable')
-                if args.mode in ('enginesim', 'puresim'):
-                    # KINFX_SIM_TEST build: every case except the default-build production-hold cases.
-                    modes = [(n, 'simtest') for n in names if n not in held]
-                else:
-                    # Default builds never run SimTest* cases (they need the KINFX_SIM_TEST symbol).
-                    modes = [(n, 'plain' if args.mode == 'pure' or n in held else 'fake') for n in names if not n.startswith('SimTest')]
-                # Compile once per fixture/define, run each independent case in a fresh directory/process.
-                for compile_mode in sorted({m for _, m in modes}):
-                    folder = run / (Path(fixture).stem + '-' + compile_mode)
-                    folder.mkdir()
-                    f = folder / fixture
-                    f.write_bytes(raw)
-                    runner = folder / 'runner.cs'
-                    runner.write_text(runner_source(class_name), encoding='utf-8')
-                    exe = compile_artifact(tools, folder, [extracted, f, runner], compile_mode)
-                    for name, mode in modes:
-                        if mode != compile_mode:
-                            continue
-                        case_folder = case_directory(folder, len(report['cases']))
-                        case_folder.mkdir()
-                        result = execute_case(tools, case_folder, exe, name)
-                        result['fixture'] = fixture
-                        result['log_directory'] = case_folder.relative_to(run).as_posix()
-                        result['command'] = ['<audited-framework-artifact>', name]
-                        report['cases'].append(result)
-                        print(result['status'], fixture, name)
-            if args.mode == 'pure':
-                folder = run / 'pure-ui-hold'
+                raw = inputs['tests/' + fixture]
+                names = manifest[fixture]['names']
+                class_name = re.findall(r'\bclass\s+(RiskTests|EngineTests|EngineSafetyTests)\s*\{', raw.decode('utf-8-sig'))[0]
+                folder = run / Path(fixture).stem
                 folder.mkdir()
-                extra, runner = folder / 'extra.cs', folder / 'runner.cs'
-                extra.write_text(pure_extra_source(), encoding='utf-8')
-                runner.write_text(runner_source('CompilerPureExtra'), encoding='utf-8')
-                exe = compile_artifact(tools, folder, [extracted, extra, runner], 'plain')
-                case_folder = folder / 'c000'
-                case_folder.mkdir()
-                result = execute_case(tools, case_folder, exe, 'DashboardCommandsRemainHeld')
-                result['fixture'] = 'generated-original-main-hold-assertions'
-                result['log_directory'] = case_folder.relative_to(run).as_posix()
-                result['command'] = ['<audited-framework-artifact>', 'DashboardCommandsRemainHeld']
-                report['generated_hold_sha256'] = digest(extra.read_bytes())
-                report['cases'].append(result)
-                print(result['status'], result['case'])
+                f = folder / fixture
+                f.write_bytes(raw)
+                runner = folder / 'runner.cs'
+                runner.write_text(runner_source(class_name, names), encoding='utf-8')
+                for p in (f, runner):
+                    report['input_hashes'][p.relative_to(run).as_posix()] = digest(p.read_bytes())
+                exe = compile_artifact(tools, folder, [extracted, f, runner], 'plain')
+                expected_hash = digest(exe.read_bytes())
+                for name in names:
+                    if digest(exe.read_bytes()) != expected_hash:
+                        raise ManifestError('artifact changed after compilation')
+                    case_folder = case_directory(folder, len(report['cases']))
+                    case_folder.mkdir()
+                    result = execute_case(tools, case_folder, exe, name)
+                    result['fixture'] = fixture
+                    result['log_directory'] = case_folder.relative_to(run).as_posix()
+                    result['command'] = ['<audited-framework-artifact>', name]
+                    report['cases'].append(result)
+                    print(result['status'], fixture, name)
+                    if result['status'] == 'MISMATCH' or result['artifact_sha256'] != expected_hash or digest(exe.read_bytes()) != expected_hash:
+                        raise ManifestError('compiled manifest or artifact mismatch')
+                    if result['status'].startswith('HARNESS'):
+                        raise ValueError('case harness or runtime audit failed')
             report['pass'] = sum(r['status'] == 'PASS' for r in report['cases'])
             report['fail'] = sum(r['status'] == 'FAIL' for r in report['cases'])
             report['harness_errors'] = sum(r['status'].startswith('HARNESS') for r in report['cases'])
-            report['exit_code'] = 1 if report['fail'] or report['harness_errors'] else 0
+            report['exit_code'] = 1 if report['fail'] else 0
         report['source_changed_since_snapshot'] = digest((ROOT / SOURCE).read_bytes()) != report['source_sha256']
-    except (ValueError, OSError, IndexError) as ex:
+        check_snapshot(report, snapshot)
+        if args.mode == 'compile':
+            print('COMPILE_ONLY_OK')
+    except ManifestError as ex:
+        report['exit_code'] = 3
+        report['incident'] = str(ex)
+        print('MANIFEST_ERROR', str(ex))
+    except Exception as ex:
         report['exit_code'] = 2
         report['incident'] = str(ex)
         print('HARNESS_ERROR', str(ex))
     finally:
         if run:
-            (run / 'result.json').write_text(json.dumps(report, indent=2), encoding='utf-8')
-            print('RESULT', run / 'result.json')
+            try:
+                (run / 'result.json').write_text(json.dumps(report, indent=2), encoding='utf-8')
+                print('RESULT', run / 'result.json')
+            except OSError:
+                report['exit_code'] = 2
+                print('HARNESS_ERROR could not write result manifest')
     return report.get('exit_code', 2)
 
 

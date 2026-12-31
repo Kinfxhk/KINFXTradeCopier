@@ -20,30 +20,49 @@ using NinjaTrader.Gui;
 using NinjaTrader.Gui.Tools;
 namespace NinjaTrader.NinjaScript.AddOns.Kinfx
 {
+    using static ControlFactory;
 // BEGIN KINFX PURE
-    public static class DashboardSafety
+    public sealed class ExecutionMode
     {
-        // Quarantine after independent review: UI inspection only until fixes pass.
-        // The three texts below are English constants (tests and the hold audit read them); the Dashboard shows the translated variants.
-        public static string HeaderShown { get { return Lang.T(HeaderText); } }
-        public static string StartTipShown { get { return Lang.T(StartTip); } }
-        public static string LogNoteShown { get { return Lang.T(LogNote); } }
-#if KINFX_SIM_TEST
-        // SIM TEST BUILD ONLY: the dashboard commands are reachable, but the engine still refuses any non-Simulator/Playback account.
-        public static bool CanExecute(string command) { return true; }
-        public const string HeaderText="SIM TEST BUILD · demo / prop-firm evaluation accounts";
-        public const string StartTip="SIM TEST BUILD: copies between simulated accounts. An account not yet confirmed as simulated shows a risk warning first.";
-        public const string LogNote="SIM TEST BUILD: every NinjaTrader account is listed. Simulator / Playback accounts and accounts you confirmed as simulated (sim-allow.txt, filled in for you when you answer the risk warning) can Start / Flatten. ATM means order mirroring, not a follower native ATM. Orders ARE sent to those accounts.";
-        // Every account is listed and can be ticked; one not confirmed as simulated asks a non-skippable risk warning before Start / Flatten.
-        public const bool ListAllAccounts=true;
-#else
-        public const string HeaderText="REVIEW HOLD · TRADING DISABLED";
-        public const bool ListAllAccounts=false;
-        public const string StartTip="REVIEW HOLD: copying unavailable until engine safety issues are fixed";
-        public const string LogNote="REVIEW HOLD: Start / Flatten / bulk risk disabled. ATM means order mirroring, not a follower native ATM. No real or simulation orders were submitted by this build verification.";
-        public static bool CanExecute(string command)
-        { return command!="start" && command!="flattenSelected" && command!="flattenAll" && command!="batch" && command!="resume"; }
-#endif
+        public readonly bool DryRun;
+        public ExecutionMode(bool dryRun=false){DryRun=dryRun;}
+        public static readonly ExecutionMode Standard=new ExecutionMode();
+    }
+
+    public sealed class EntryPlan
+    {
+        public readonly int Quantity;
+        public readonly string Reason;
+        public EntryPlan(int quantity,string reason=""){Quantity=quantity;Reason=reason;}
+    }
+
+    public static class SizingPolicy
+    {
+        internal static decimal Scale(int quantity,double ratio)
+        {
+            return quantity*decimal.Parse(ratio.ToString("R",CultureInfo.InvariantCulture),NumberStyles.Float,CultureInfo.InvariantCulture);
+        }
+        internal static decimal Round(decimal quantity,string rounding)
+        {
+            if(rounding=="Nearest")return decimal.Round(quantity,0,MidpointRounding.AwayFromZero);
+            return rounding=="Ceiling"?decimal.Ceiling(quantity):decimal.Floor(quantity);
+        }
+        // Plan one distinct source order. Amendments exclude that order's own fills and reservations.
+        public static EntryPlan PlanEntry(int leaderQty,CopyDefaults settings,int ownedAbs=0,int pendingEntries=0)
+        {
+            if(settings==null||!settings.ValidCopy()||leaderQty<=0||ownedAbs<0||pendingEntries<0)
+                return new EntryPlan(0,"Invalid sizing inputs");
+            decimal wanted;
+            try { wanted=settings.SizingMode=="Fixed"?settings.FixedQuantity:Round(Scale(leaderQty,settings.Ratio),settings.RoundingMode); }
+            catch(OverflowException){return new EntryPlan(0,"Sizing overflow");}
+            if(wanted<=0)return new EntryPlan(0,"Ratio rounds to 0 lots");
+            long remaining=(long)settings.MaxContracts-ownedAbs-pendingEntries;
+            if(remaining<=0)return new EntryPlan(0,"No remaining capacity");
+            if(wanted>remaining)return settings.CapBehavior=="Skip"
+                ?new EntryPlan(0,"Over cap, entire entry skipped")
+                :new EntryPlan((int)remaining,"Clamped to remaining capacity of "+remaining);
+            return new EntryPlan((int)wanted);
+        }
     }
     // Advisory text for settings that are legal but easy to misread. Pure: no account, engine or dispatch access.
     // Returns "" when there is nothing to say. Never blocks anything; it only informs.
@@ -54,14 +73,13 @@ namespace NinjaTrader.NinjaScript.AddOns.Kinfx
             if(s==null||role=="Leader")return "";
             if(!RiskPolicy.Finite(s.Ratio)||s.Ratio<=0)return Lang.T("Ratio is not a positive number");
             var notes=new System.Collections.Generic.List<string>();
-            if(s.OnDivergence=="FlattenOnce")notes.Add(Lang.T("On divergence = FlattenOnce is saved but NOT active in this alpha: the engine only locks and notifies, it never flattens by itself"));
             if(s.Target<=0&&s.Loss<=0)notes.Add(Lang.T("no daily target and no daily loss limit (0 = off)"));
             else if(s.Loss<=0)notes.Add(Lang.T("no daily loss limit (0 = off)"));
             else if(s.Target<=0)notes.Add(Lang.T("no daily target (0 = off)"));
             if(referenceLots>0)
             {
-                if(RiskPolicy.Quantity(referenceLots,s.Ratio)==0)notes.Add(Lang.F("Ratio gives 0 lots for a {0}-lot leader order",referenceLots));
-                else if(s.MaxContracts>0&&RiskPolicy.Quantity(referenceLots,s.Ratio)>s.MaxContracts)notes.Add(Lang.F("over Max {0}: that order is skipped, not reduced",s.MaxContracts));
+                var plan=SizingPolicy.PlanEntry(referenceLots,s);
+                if(plan.Reason.Length>0)notes.Add(Lang.Show(plan.Reason));
             }
             return string.Join("; ",notes);
         }
@@ -69,6 +87,21 @@ namespace NinjaTrader.NinjaScript.AddOns.Kinfx
     // Bulk-edit helpers: pure input grammar only. No account, engine or dispatch access.
     public static class BulkEdit
     {
+        // Only explicitly checked, editable fields cross account boundaries.
+        static readonly string[] Allowed={"SizingMode","Ratio","FixedQuantity","RoundingMode","MaxContracts","CapBehavior",
+            "CopyAtm","AutoRefollow","Target","Loss","Floor","LocalTrail","TrailDistance","Consistency","FlatOnLimit","Group","Preset","DrawdownType"};
+        public static RiskSettings Patch(RiskSettings target,RiskSettings source,IEnumerable<string> checkedFields)
+        {
+            var result=target.Clone();
+            foreach(var key in checkedFields.Distinct())
+            {
+                if(!Allowed.Contains(key))throw new ArgumentException("Field cannot be bulk edited: "+key);
+                var field=typeof(RiskSettings).GetField(key);
+                field.SetValue(result,field.GetValue(source));
+            }
+            if(!result.Valid())throw new ArgumentException("Invalid account settings");
+            return result;
+        }
         // Accepts a plain non-negative finite decimal ("1000", "250.5", "0"). Rejects grouping commas,
         // signs other than the zero case, exponent overflow, NaN/Infinity and surrounding junk.
         public static bool TryParseAmount(string text,out double value)
@@ -135,32 +168,48 @@ namespace NinjaTrader.NinjaScript.AddOns.Kinfx
         public static int Quantity(int quantity, double ratio)
         {
             if (quantity <= 0 || !Finite(ratio) || ratio <= 0) return 0;
-            double n = Math.Floor(quantity * ratio);
-            return Finite(n) && n > 0 && n <= int.MaxValue ? (int)n : 0;
+            try
+            {
+                decimal n=decimal.Floor(SizingPolicy.Scale(quantity,ratio));
+                return n>0&&n<=int.MaxValue?(int)n:0;
+            }
+            catch(OverflowException){return 0;}
         }
     }
-    public sealed class RiskSettings
+    public class CopyDefaults
     {
-        public double Ratio = 1, Target, Loss, Floor, Baseline, TrailDistance, HighWater, BestDay, TotalProfit, Consistency;
-        public int MaxContracts = 1;
+        public string SizingMode="Ratio", RoundingMode="Floor", CapBehavior="Clamp";
+        public double Ratio=1.0;
+        public int FixedQuantity=1, MaxContracts=10;
+        public bool CopyAtm=true, AutoRefollow=true;
+        public bool MirrorProtectiveOrders { get{return CopyAtm;} set{CopyAtm=value;} }
+        public string OnDivergence="LockNotify";
+        public bool ValidCopy()
+        {
+            return (SizingMode=="Ratio"||SizingMode=="Fixed")&&FixedQuantity>0&&RiskPolicy.Finite(Ratio)&&Ratio>0
+                &&(RoundingMode=="Floor"||RoundingMode=="Nearest"||RoundingMode=="Ceiling")
+                &&(CapBehavior=="Clamp"||CapBehavior=="Skip")&&MaxContracts>0&&DivergenceChoice.IsValid(OnDivergence);
+        }
+        public RiskSettings ApplyTo(RiskSettings target)
+        {
+            if(!ValidCopy())throw new ArgumentException("Invalid copy defaults");
+            var result=target.Clone();
+            foreach(var field in typeof(CopyDefaults).GetFields())field.SetValue(result,field.GetValue(this));
+            return result;
+        }
+        public RiskSettings NewAccount(){return ApplyTo(new RiskSettings());}
+    }
+    public sealed class RiskSettings : CopyDefaults
+    {
+        public double Target, Loss, Floor, Baseline, TrailDistance, HighWater, BestDay, TotalProfit, Consistency;
         public string Alias = "", Group = "", Preset = "Custom", DrawdownType = "User defined";
-        // Reaction when this follower diverges (opposite / unknown exposure). "Notify" (default) = lock, red state, log; the engine
-        // never flattens by itself. "FlattenOnce" is an explicit per-account opt-in for a future guarded Flatten: one request, never retried.
-        // Stored only; the alpha engine has no automatic flatten and Flatten is disabled for every provider.
-        public string OnDivergence = "Notify";
-        public bool BaselineSet, LocalTrail, CopyAtm=true;
-        // Opt-in per account (default OFF): when THIS account's Daily target or Daily loss latches, send ONE Flatten for it on the session instrument.
-        // Never retried, never for any other lock reason (disconnect, unknown order, rejected order ...), other accounts untouched.
-        public bool FlatOnLimit;
-        // Opt-in per account (default OFF): after THIS follower's copied exit completes and the leader is flat too, tick it again
-        // automatically (same checks as a manual re-tick: clean, connected, unlocked, entries on). Copies only LATER entries; no catch-up.
-        public bool AutoRefollow;
+        public bool BaselineSet, LocalTrail, FlatOnLimit;
         public RiskSettings Clone() { return (RiskSettings)MemberwiseClone(); }
         public bool Valid()
         {
             return new[] {Ratio,Target,Loss,Floor,Baseline,TrailDistance,HighWater,BestDay,TotalProfit,Consistency}.All(RiskPolicy.Finite)
                 && Ratio > 0 && Target >= 0 && Loss >= 0 && Floor >= 0 && MaxContracts > 0 && TrailDistance >= 0 && Consistency >= 0 && Consistency <= 100
-                && DivergenceChoice.IsValid(OnDivergence);
+                && ValidCopy();
         }
     }
     // The dialog owns this draft; no accepted row settings change until the whole form builds.
@@ -182,6 +231,7 @@ namespace NinjaTrader.NinjaScript.AddOns.Kinfx
                 var probe=new RiskSettings();field.SetValue(probe,value);
                 if(!probe.Valid())throw new ArgumentException(Lang.T("Invalid risk value"));
                 var next=current.Clone();field.SetValue(next,value);
+                if(name=="Baseline")next.BaselineSet=true;
                 current=next;invalid.Remove(name);return true;
             }
             catch(FormatException){}catch(OverflowException){}catch(ArgumentException){}
@@ -191,7 +241,7 @@ namespace NinjaTrader.NinjaScript.AddOns.Kinfx
         public RiskSettings Build(bool localTrail)
         {
             if(HasErrors)throw new ArgumentException(Lang.T("Correct the highlighted risk values before Apply."));
-            var next=current.Clone();next.LocalTrail=localTrail;next.BaselineSet=true;
+            var next=current.Clone();next.LocalTrail=localTrail;
             if(!next.Valid())throw new ArgumentException(Lang.T("Every number must be finite; ratio / max quantity positive; monetary guards nonnegative."));
             if(next.LocalTrail&&(next.HighWater<=0||next.TrailDistance<=0))throw new ArgumentException(Lang.T("Supply positive confirmed high-water and trail distance first."));
             return next;
@@ -199,7 +249,7 @@ namespace NinjaTrader.NinjaScript.AddOns.Kinfx
     }
     public static class DivergenceChoice
     {
-        public static bool IsValid(string value){return value=="Notify"||value=="FlattenOnce";}
+        public static bool IsValid(string value){return value=="LockNotify";}
     }
     public sealed class RiskLatch
     {
@@ -240,29 +290,102 @@ namespace NinjaTrader.NinjaScript.AddOns.Kinfx
             double number=double.Parse(text,NumberStyles.Float,CultureInfo.InvariantCulture);
             return number==0&&text.TrimStart().StartsWith("-",StringComparison.Ordinal)?BitConverter.Int64BitsToDouble(long.MinValue):number;
         }
-        public static XElement ToXml(IEnumerable<SavedAccount> rows, string instrument, string zone, int resetHour)
+        static readonly string[] StateFields={"Baseline","BaselineSet","HighWater","BestDay","TotalProfit"};
+        static string Section(System.Reflection.FieldInfo field)
         {
-            return new XElement("KINFX", new XAttribute("version",2), new XAttribute("instrument",instrument), new XAttribute("zone",zone), new XAttribute("resetHour",resetHour),
-                rows.Select(r => new XElement("Account", new XAttribute("name",r.Name), new XAttribute("locked",r.Latch.Locked),new XAttribute("reason",r.Latch.Reason ?? ""),
-                    typeof(RiskSettings).GetFields().Select(f => new XAttribute(f.Name, FieldText(f.GetValue(r.Settings)))))));
+            if(field.DeclaringType==typeof(CopyDefaults))return "Copy";
+            return StateFields.Contains(field.Name)?"State":"Risk";
+        }
+        static XElement Fields(string section,CopyDefaults value)
+        {
+            var fields=section=="Defaults"?typeof(CopyDefaults).GetFields():typeof(RiskSettings).GetFields().Where(f=>Section(f)==section);
+            return new XElement(section,fields.Select(f=>new XAttribute(f.Name,FieldText(f.GetValue(value)))));
+        }
+        static XElement AccountXml(SavedAccount r)
+        {
+            if(!r.Settings.Valid()||string.IsNullOrWhiteSpace(r.Name))throw new InvalidDataException("Invalid account settings");
+            var state=Fields("State",r.Settings);
+            state.SetAttributeValue("locked",r.Latch.Locked);
+            state.SetAttributeValue("reason",r.Latch.Reason??"");
+            return new XElement("Account",new XAttribute("name",r.Name),Fields("Copy",r.Settings),Fields("Risk",r.Settings),state);
+        }
+        public static XElement ToXml(IEnumerable<SavedAccount> rows,string instrument,string zone,int resetHour,CopyDefaults defaults=null)
+        {
+            defaults=defaults??new CopyDefaults();
+            if(!defaults.ValidCopy()||resetHour<0||resetHour>23)throw new InvalidDataException("Invalid session settings");
+            var xml=new XElement("KINFX",new XAttribute("version",3),
+                new XElement("Session",new XAttribute("instrument",instrument),new XAttribute("zone",zone),new XAttribute("resetHour",resetHour)),
+                Fields("Defaults",defaults),rows.Select(AccountXml));
+            CheckNames(xml);
+            return xml;
+        }
+        static void CheckNames(XElement xml)
+        {
+            var names=xml.Elements("Account").Select(e=>(string)e.Attribute("name")).ToArray();
+            if(names.Any(string.IsNullOrWhiteSpace)||names.Distinct().Count()!=names.Length)
+                throw new InvalidDataException(Lang.T("Duplicate account settings"));
+        }
+        static XElement Required(XElement parent,string name)
+        {
+            if(parent.Elements(name).Count()!=1)throw new InvalidDataException("Expected one "+name);
+            return parent.Element(name);
+        }
+        public static XElement Session(XElement xml)
+        {
+            int? version=xml==null?null:(int?)xml.Attribute("version");
+            if(xml==null||xml.Name!="KINFX"||(version!=2&&version!=3))throw new InvalidDataException(Lang.T("Unsupported settings version"));
+            return version==2?xml:Required(xml,"Session");
+        }
+        public static CopyDefaults ReadDefaults(XElement xml)
+        {
+            var value=new CopyDefaults();
+            if(Session(xml)==xml)return value;
+            var e=Required(xml,"Defaults");
+            foreach(var field in typeof(CopyDefaults).GetFields())
+            {
+                var a=e.Attribute(field.Name);
+                if(a==null)throw new InvalidDataException("Missing default "+field.Name);
+                field.SetValue(value,FieldValue(a.Value,field.FieldType));
+            }
+            if(!value.ValidCopy())throw new InvalidDataException("Invalid copy defaults");
+            return value;
         }
         public static List<SavedAccount> FromXml(XElement xml)
         {
-            if (xml == null || xml.Name != "KINFX" || (int?)xml.Attribute("version") != 2) throw new InvalidDataException(Lang.T("Unsupported settings version"));
-            var result = new List<SavedAccount>();
-            foreach (XElement e in xml.Elements("Account"))
+            bool legacy=Session(xml)==xml;
+            ReadDefaults(xml);
+            CheckNames(xml);
+            var result=new List<SavedAccount>();
+            foreach(var e in xml.Elements("Account"))
             {
-                var r = new SavedAccount { Name=(string)e.Attribute("name") ?? "" };
-                foreach (var f in typeof(RiskSettings).GetFields())
+                var r=new SavedAccount{Name=(string)e.Attribute("name")};
+                var state=legacy?e:Required(e,"State");
+                if(legacy){r.Settings.MaxContracts=1;r.Settings.AutoRefollow=false;r.Settings.CapBehavior="Skip";}
+                foreach(var field in typeof(RiskSettings).GetFields())
                 {
-                    XAttribute a=e.Attribute(f.Name); if (a != null) f.SetValue(r.Settings, FieldValue(a.Value,f.FieldType));
+                    if(legacy&&new[]{"SizingMode","RoundingMode","CapBehavior","FixedQuantity","OnDivergence"}.Contains(field.Name))continue;
+                    var a=(legacy?e:Required(e,Section(field))).Attribute(field.Name);
+                    if(a!=null)field.SetValue(r.Settings,FieldValue(a.Value,field.FieldType));
+                    else if(!legacy)throw new InvalidDataException("Missing account setting "+field.Name);
                 }
-                r.Latch.Locked=(bool?)e.Attribute("locked") ?? false; r.Latch.Reason=(string)e.Attribute("reason") ?? Lang.T("Persisted lock");
-                if (!r.Settings.Valid()) throw new InvalidDataException(Lang.T("Invalid finite settings: ") + r.Name);
+                if(!legacy&&state.Attribute("locked")==null)throw new InvalidDataException("Missing latch");
+                r.Latch.Locked=(bool?)state.Attribute("locked")??false;
+                r.Latch.Reason=(string)state.Attribute("reason")??Lang.T("Persisted lock");
+                if(!r.Settings.Valid())throw new InvalidDataException(Lang.T("Invalid finite settings: ")+r.Name);
                 result.Add(r);
             }
-            if (result.Select(r=>r.Name).Distinct().Count()!=result.Count) throw new InvalidDataException(Lang.T("Duplicate account settings"));
             return result;
+        }
+        // A failed grid commit or either failed write must veto arming.
+        public static bool TryCommitAndPersist(Func<bool> commit,Action save,out string error)
+        {
+            error="";
+            try
+            {
+                if(!commit()){error="Settings NOT saved: correct invalid per-account values first.";return false;}
+                save();return true;
+            }
+            catch(Exception ex){error="PERSISTENCE ERROR — settings not saved: "+LogExport.Reason(ex);return false;}
         }
         public static Dictionary<string,string> ReadLatches(string path)
         {
@@ -304,6 +427,17 @@ namespace NinjaTrader.NinjaScript.AddOns.Kinfx
                 string temp=path+"."+Guid.NewGuid().ToString("N")+".tmp";
                 try
                 {
+                    if(xml.Name=="KINFX")
+                    {
+                        FromXml(xml);
+                        if(File.Exists(path))
+                        {
+                            var original=XElement.Load(path);
+                            FromXml(original); // Unknown or corrupt schemas must never be replaced.
+                            if((int)original.Attribute("version")==2&&(int)xml.Attribute("version")==3&&!File.Exists(path+".v2.bak"))
+                                File.Copy(path,path+".v2.bak",false);
+                        }
+                    }
                     using (var f=new FileStream(temp,FileMode.CreateNew,FileAccess.Write,FileShare.None)) { xml.Save(f); f.Flush(true); }
                     if (File.Exists(path)) File.Replace(temp,path,null); else File.Move(temp,path);
                 }
@@ -318,6 +452,7 @@ namespace NinjaTrader.NinjaScript.AddOns.Kinfx
         readonly Action<Exception> error;
         readonly Thread thread;
         bool stopping;
+        internal Action AfterWork;
         public SerialWorker(Action<Exception> errorHandler)
         { error=errorHandler; thread=new Thread(Run) { IsBackground=true, Name="KINFX serial copier" }; thread.Start(); }
         // Returns true only when the action was accepted into the mailbox. A refusal after Dispose is reported, never silent.
@@ -329,7 +464,7 @@ namespace NinjaTrader.NinjaScript.AddOns.Kinfx
             {
                 Action action;
                 lock(gate) { while(queue.Count==0 && !stopping) Monitor.Wait(gate); if(queue.Count==0 && stopping)return; action=queue.Dequeue(); }
-                try { action(); } catch(Exception ex) { error(ex); }
+                try { action(); var after=AfterWork;if(after!=null)after(); } catch(Exception ex) { error(ex); }
             }
         }
         public bool IsCurrentThread {get{return Thread.CurrentThread==thread;}}
@@ -342,6 +477,9 @@ namespace NinjaTrader.NinjaScript.AddOns.Kinfx
         {
             lock(owners) { string[] all=keys.Distinct().ToArray(); if(all.Any(k=>owners.ContainsKey(k) && owners[k]!=owner)) return false; foreach(string k in all)owners[k]=owner; return true; }
         }
+        public static void Release(string key,object owner)
+        { lock(owners){object current;if(owners.TryGetValue(key,out current)&&current==owner)owners.Remove(key);} }
+        public static bool Owned(string key){lock(owners)return owners.ContainsKey(key);}
         public static void Release(object owner) { lock(owners) { foreach(string key in owners.Where(x=>x.Value==owner).Select(x=>x.Key).ToArray()) owners.Remove(key); } }
     }
     public sealed class CopyLedger
@@ -597,9 +735,13 @@ namespace NinjaTrader.NinjaScript.AddOns.Kinfx
         }
     }
     // Pure helpers shared by the dashboard and the offline tests. No Account, engine or UI access.
-    public sealed class StartSummaryRow { public string Name=""; public double Ratio=1; }
-    // Which confirmation windows the user chose not to see again. Stored one "skip=<kind>" per line in confirm-prefs.txt; unknown kinds and lines are ignored.
-    // A window whose text carries a risk warning (an account in scope is not confirmed simulated) is ALWAYS shown, whatever was saved. Pure: no file access.
+    public sealed class StartSummaryRow
+    {
+        public string Name="";
+        public RiskSettings Settings=new RiskSettings();
+        public double Ratio { get{return Settings.Ratio;} set{Settings.Ratio=value;} }
+        public int OwnedAbs, PendingEntries;
+    }
     // Which grid columns the user hid. One "hide=<grid>:<column key>" per line in columns.txt; unknown grids / keys / lines are ignored.
     // Safety columns (follow tick, state, Off, Flat, Qty, connection, Tgt, DLL ...) can never be hidden, whatever the file says. The account name can be
     // hidden (the Alias column identifies the row and its tooltip shows the full name; every confirmation window names the full account).
@@ -661,13 +803,13 @@ namespace NinjaTrader.NinjaScript.AddOns.Kinfx
     public static class ConfirmPrefs
     {
         // Unlock is deliberately not here: it is the only explicit unlock path, so its question is always asked.
-        public const string Start="start", FlatOne="flatOne", Flatten="flatten";
-        public static readonly string[] Kinds={Start,FlatOne,Flatten};
+        public const string Start="start", Resume="resume", FlatOne="flatOne", FlattenScope="flatten";
+        public static readonly string[] Kinds={Start,Resume,FlatOne,FlattenScope};
         public static bool Known(string kind){return kind!=null&&Array.IndexOf(Kinds,kind)>=0;}
-        // The switch is chosen by the BUTTON pressed, never by how many rows are in scope: "Flatten selected" on one highlighted row is still "Flatten selected / all".
-        public static string KindFor(string command){return command=="flatOne"?FlatOne:command=="start"?Start:Flatten;}
+        // The switch is chosen by the BUTTON pressed, never by how many rows are in scope: "Flatten selected" on one highlighted row is still "Flatten selected / managed".
+        public static string KindFor(string command){return command=="flatOne"?FlatOne:command=="start"?Start:command=="resume"?Resume:FlattenScope;}
         // English label of a switch (as shown on the Settings tab), so log lines translate instead of printing internal codes.
-        public static string Label(string kind){return kind==Start?"Start":kind==FlatOne?"Flat (row)":kind==Flatten?"Flatten selected / all":kind;}
+        public static string Label(string kind){return kind==Start?"Start":kind==FlatOne?"Flat (row)":kind==FlattenScope?"Flatten selected / managed":kind==Resume?"Resume":kind;}
         public static HashSet<string> Parse(IEnumerable<string> lines)
         {
             var h=new HashSet<string>(StringComparer.Ordinal);
@@ -687,16 +829,16 @@ namespace NinjaTrader.NinjaScript.AddOns.Kinfx
             foreach(var k in Kinds)if(skipped!=null&&skipped.Contains(k))list.Add("skip="+k);
             return list.ToArray();
         }
-        public static bool MustAsk(string kind,HashSet<string> skipped,bool riskWarning)
+        public static bool MustAsk(string kind,HashSet<string> skipped)
         {
-            if(riskWarning||!Known(kind)||skipped==null)return true;
+            if(!Known(kind)||skipped==null)return true;
             return !skipped.Contains(kind);
         }
     }
     public static class DashboardChoices
     {
         // Text shown before Start: who leads, on what, and for each follower what the engine WILL do for a sample leader order.
-        // Uses RiskPolicy.Quantity, the same function the engine uses, so the preview cannot disagree with the behaviour.
+        // Uses SizingPolicy.PlanEntry, the same function the engine uses, so the preview cannot disagree with the behaviour.
         public static string StartSummary(string leader,string instrument,int sampleLeaderQty,StartSummaryRow[] followers,bool dryRun)
         {
             var sb=new System.Text.StringBuilder();
@@ -708,30 +850,16 @@ namespace NinjaTrader.NinjaScript.AddOns.Kinfx
             {
                 string name=f==null?"?":f.Name;
                 if(f==null||!RiskPolicy.Finite(f.Ratio)||f.Ratio<=0){sb.Append(Lang.F("  {0}  ratio invalid — will NOT copy",name)).Append("\n");continue;}
-                int q=RiskPolicy.Quantity(sampleLeaderQty,f.Ratio);
+                var plan=SizingPolicy.PlanEntry(sampleLeaderQty,f.Settings,f.OwnedAbs,f.PendingEntries);
+                int q=plan.Quantity;
                 string ratioText=f.Ratio.ToString("R",System.Globalization.CultureInfo.InvariantCulture);
-                sb.Append(Lang.F(q==1?"  {0}  ratio {1}  → {2} lot when the leader trades {3}":"  {0}  ratio {1}  → {2} lots when the leader trades {3}",name,ratioText,q,sampleLeaderQty));
+                if(f.Settings.SizingMode=="Fixed")sb.Append(name+"  "+Lang.T("Fixed")+" "+f.Settings.FixedQuantity+" → "+q);
+                else sb.Append(Lang.F(q==1?"  {0}  ratio {1}  → {2} lot when the leader trades {3}":"  {0}  ratio {1}  → {2} lots when the leader trades {3}",name,ratioText,q,sampleLeaderQty));
+                if(plan.Reason.Length>0)sb.Append(" — ").Append(Lang.Show(plan.Reason));
                 if(q==0)sb.Append(" ").Append(Lang.T("(would NOT copy)"));
                 sb.Append("\n");
             }
             return sb.ToString().TrimEnd('\n');
-        }
-        // Default Leader when nothing was chosen before: the stock Sim101 account if present, else the first listed. Never returns null for a non-empty list.
-        public static string DefaultLeader(IEnumerable<string> names)
-        {
-            string first=null;
-            if(names!=null)foreach(var n in names){if(first==null)first=n;if(string.Equals(n,"Sim101",StringComparison.Ordinal))return n;}
-            return first;
-        }
-        // One line of sim-allow.txt = exact account name, optionally "= alias". Blank lines and # comments are ignored.
-        public static bool ParseAllowLine(string line,out string name,out string alias)
-        {
-            name="";alias="";if(line==null)return false;
-            string t=line.Trim();if(t.Length==0||t.StartsWith("#"))return false;
-            int eq=t.IndexOf('=');
-            if(eq<0){name=t;return true;}
-            name=t.Substring(0,eq).Trim();alias=t.Substring(eq+1).Trim();
-            return name.Length>0;
         }
     }
     // PURE: instrument picker catalog + the known CME quarterly rollover table. No UI, no accounts, no file access.
@@ -834,7 +962,7 @@ namespace NinjaTrader.NinjaScript.AddOns.Kinfx
     // PURE: tested NinjaTrader version vs the running one. A mismatch is a warning, never a block.
     public static class NtVersion
     {
-        public const string Tested="8.1.8.3";
+        public const string Tested="8.1.9.3";
         // "" when the running build matches the tested one; otherwise a translated warning naming both.
         public static string Notice(string actual)
         {
@@ -909,9 +1037,15 @@ namespace NinjaTrader.NinjaScript.AddOns.Kinfx
     // One displayed log line. Level is one of Info / Order / Warn / Lock / Error. Text keeps the raw English
     // message (translated only when drawn, so history follows the picked language). LevelText / MessageText /
     // CategoryText are the translated display strings (Lang lives in the PURE region, so these stay pure).
+    public sealed class CopierEvent
+    {
+        public DateTime Timestamp=DateTime.Now;
+        public string EventCode, Severity, Category, AccountKey, Instrument, RequestId, Message;
+    }
     public sealed class LogLine
     {
         public DateTime Time { get; set; }
+        public string EventCode { get; set; }
         public string Level { get; set; }
         public string Account { get; set; }
         public string Category { get; set; }
@@ -940,6 +1074,11 @@ namespace NinjaTrader.NinjaScript.AddOns.Kinfx
             return order.Select(n=>new KeyValuePair<string,string>(n,text[n].ToString())).ToList();
         }
         public static readonly string[] Levels = { "Info", "Order", "Warn", "Lock", "Error" };
+        public static LogLine Classify(CopierEvent e)
+        {
+            return new LogLine{Time=e.Timestamp,EventCode=e.EventCode,Account=e.AccountKey??"",Category=e.Category,
+                Level=e.Severity,Text=e.Message??""};
+        }
         public static LogLine Classify(string message, IEnumerable<string> accountNames)
         {
             string msg = message ?? "";
@@ -984,16 +1123,19 @@ namespace NinjaTrader.NinjaScript.AddOns.Kinfx
     // a password or SMTP server. Decide() picks which log lines alert and rate-limits them; it never touches the engine or orders.
     public static class NotifyPrefs
     {
-        public const string Lock="lock", Error="error", Limit="limit", Disconnect="disconnect", Boundary="boundary";
-        public static readonly string[] Kinds={Lock,Error,Limit,Disconnect,Boundary};
-        public static string Label(string kind){return kind==Lock?"Account locked":kind==Error?"Errors":kind==Limit?"Target / daily loss hit":kind==Disconnect?"Leader disconnected":kind==Boundary?"Trading-day boundary":kind;}
+        public const string Lock="lock", Error="error", Limit="limit", Disconnect="disconnect", Boundary="boundary", FlattenUnknown="flattenUnknown", Divergence="divergence";
+        public static readonly string[] Kinds={Lock,Error,Limit,Disconnect,Boundary,FlattenUnknown,Divergence};
+        public static string Label(string kind){return kind==Lock?"Account locked":kind==Error?"Errors":kind==Limit?"Target / daily loss hit":kind==Disconnect?"Leader disconnected":kind==Boundary?"Trading-day boundary":kind==FlattenUnknown?"Flatten acceptance unknown":kind==Divergence?"Divergence":kind;}
         public sealed class Settings
         {
+            public bool EmailEnabled,SoundEnabled;
+            public int CooldownSeconds=600;
+            public int CooldownMinutes {get{return CooldownSeconds/60;}set{CooldownSeconds=value*60;}}
             public string To="";
             public readonly HashSet<string> On=new HashSet<string>(StringComparer.Ordinal);
-            public bool Enabled{get{return IsAddress(To)&&On.Count>0;}}
+            public bool Enabled{get{return EmailEnabled&&IsAddress(To)&&On.Count>0;}}
         }
-        // Default: nothing is sent until the user enters an address. Once an address is set, lock / error / limit / disconnect are on.
+        // Delivery is opt-in, independent of the saved destination.
         public static Settings Defaults(){var s=new Settings();foreach(var k in new[]{Lock,Error,Limit,Disconnect})s.On.Add(k);return s;}
         public static bool IsAddress(string a)
         {
@@ -1008,7 +1150,12 @@ namespace NinjaTrader.NinjaScript.AddOns.Kinfx
             {
                 if(raw==null)continue;string t=raw.Trim();if(t.Length==0||t.StartsWith("#"))continue;
                 int eq=t.IndexOf('=');if(eq<0)continue;string key=t.Substring(0,eq).Trim(),val=t.Substring(eq+1).Trim();
-                if(key=="to"){s.To=IsAddress(val)?val:"";}
+                int minutes;
+                if(key=="email")s.EmailEnabled=val=="1";
+                else if(key=="sound")s.SoundEnabled=val=="1";
+                else if(key=="seconds"&&int.TryParse(val,NumberStyles.None,CultureInfo.InvariantCulture,out minutes)&&minutes<=86400)s.CooldownSeconds=minutes;
+                else if(key=="cooldown"&&int.TryParse(val,NumberStyles.None,CultureInfo.InvariantCulture,out minutes)&&minutes<=1440)s.CooldownMinutes=minutes;
+                else if(key=="to"){s.To=IsAddress(val)?val:"";}
                 else if(key=="on"){anyOn=true;if(Array.IndexOf(Kinds,val)>=0)on.Add(val);}
                 else if(key=="none"){anyOn=true;}
             }
@@ -1018,6 +1165,11 @@ namespace NinjaTrader.NinjaScript.AddOns.Kinfx
         public static string[] Serialize(Settings s)
         {
             var list=new List<string>{"# KINFX Trade Copier: email alerts. Mail goes through NinjaTrader's default email share service; no password is stored here."};
+            if(s!=null)
+            {
+                list.Add("email="+(s.EmailEnabled?"1":"0"));list.Add("sound="+(s.SoundEnabled?"1":"0"));
+                list.Add("seconds="+s.CooldownSeconds.ToString(CultureInfo.InvariantCulture));
+            }
             list.Add("to="+(s==null?"":s.To));
             if(s==null||s.On.Count==0)list.Add("none=");
             else foreach(var k in Kinds)if(s.On.Contains(k))list.Add("on="+k);
@@ -1027,6 +1179,7 @@ namespace NinjaTrader.NinjaScript.AddOns.Kinfx
         public static string KindOf(LogLine line)
         {
             if(line==null||line.Text==null)return null;string m=line.Text;
+            if(Array.IndexOf(Kinds,line.EventCode)>=0)return line.EventCode;
             if(line.Level=="Lock")
             {
                 if(m.IndexOf("Leader disconnected",StringComparison.Ordinal)>=0)return Disconnect;
@@ -1037,19 +1190,19 @@ namespace NinjaTrader.NinjaScript.AddOns.Kinfx
             if(m.StartsWith("Trading-day boundary",StringComparison.Ordinal))return Boundary;
             return null;
         }
-        // Rate limit: at most one mail per kind+account every 10 minutes and at most 20 mails per hour overall; the rest are counted
+        // Rate limit: configurable per kind+account (default ten minutes) and at most 20 mails per hour overall; the rest are counted
         // and summarised in the next mail. State is the caller's (one per Dashboard tab).
         public sealed class Limiter
         {
             readonly Dictionary<string,DateTime> last=new Dictionary<string,DateTime>(StringComparer.Ordinal);
             readonly Queue<DateTime> sent=new Queue<DateTime>();
             public int Suppressed;
-            public static readonly TimeSpan PerKey=TimeSpan.FromMinutes(10);public const int PerHour=20;
-            public bool Allow(string kind,string account,DateTime now)
+            public const int PerHour=20;
+            public bool Allow(string kind,string account,DateTime now,double cooldownMinutes=10)
             {
                 while(sent.Count>0&&now-sent.Peek()>=TimeSpan.FromHours(1))sent.Dequeue();
                 string key=kind+"|"+(account??"");DateTime prev;
-                if((last.TryGetValue(key,out prev)&&now-prev<PerKey)||sent.Count>=PerHour){Suppressed++;return false;}
+                if((last.TryGetValue(key,out prev)&&now-prev<TimeSpan.FromMinutes(cooldownMinutes))||sent.Count>=PerHour){Suppressed++;return false;}
                 last[key]=now;sent.Enqueue(now);return true;
             }
         }
@@ -1059,7 +1212,7 @@ namespace NinjaTrader.NinjaScript.AddOns.Kinfx
         {
             if(s==null||!s.Enabled||limiter==null)return null;
             string kind=KindOf(line);if(kind==null||!s.On.Contains(kind))return null;
-            if(!limiter.Allow(kind,line.Account,now))return null;
+            if(!limiter.Allow(kind,line.Account,now,s.CooldownSeconds/60d))return null;
             int skipped=limiter.Suppressed;limiter.Suppressed=0;
             string text=LogExport.Mask(line.Text,accountNames);
             string subject="KINFX Trade Copier: "+Label(kind);
@@ -1076,7 +1229,7 @@ namespace NinjaTrader.NinjaScript.AddOns.Kinfx
         public static bool Eligible(bool exitClosed,bool following,bool locked,bool paused,bool connected,int position)
         { return exitClosed&&!following&&!locked&&!paused&&connected&&position==0; }
         // Auto re-follow additionally needs the opt-in and a flat leader, and never re-ticks an account the user flattened by hand
-        // (Flat / Flatten selected / Flatten all): the engine marks that close the same way as a copied exit (review 5, 2026-10-17).
+        // (Flat / Flatten selected / managed followers): the engine marks that close the same way as a copied exit (review 5, 2026-10-17).
         public static bool Auto(bool optIn,bool userFlattened,bool exitClosed,bool following,bool locked,bool paused,bool connected,int position,int leaderPosition)
         { return optIn&&!userFlattened&&leaderPosition==0&&Eligible(exitClosed,following,locked,paused,connected,position); }
     }
@@ -1107,6 +1260,7 @@ namespace NinjaTrader.NinjaScript.AddOns.Kinfx
         public static string Mask(string text, IEnumerable<string> names)
         {
             if (text == null) return "";
+            text=System.Text.RegularExpressions.Regex.Replace(text,@"[^\s<>@,;]+@[^\s<>@,;]+","[email]");
             if (names == null) return text;
             var order = new List<string>();
             var number = new Dictionary<string, int>(StringComparer.Ordinal);
@@ -1153,6 +1307,8 @@ namespace NinjaTrader.NinjaScript.AddOns.Kinfx
     {
         public string Instrument="";
         public int SignedQuantity;
+        public int? PlannedQuantity;
+        public RiskSettings Sizing;
         public bool HasAveragePrice;
         public double AveragePrice;
         public bool Connected=true;
@@ -1237,8 +1393,13 @@ namespace NinjaTrader.NinjaScript.AddOns.Kinfx
             if(!changed)return previous;
             return new EvidenceMark{Version=previous.Version+1,EvidenceUtc=nowUtc,Tracked=true,Quantity=signedQty,HasAverage=hasAverage,Average=hasAverage?average:0};
         }
-        // shortcut: scales the leader's whole position, while the engine floors each order and skips an order over Max, so several small
-        // fractional-Ratio entries or one over-Max entry can show a qty gap the engine intended; upgrade by comparing against the engine's own copy ledger.
+        // Report per-order plans when attached. Only an offline preview scales the aggregate.
+        static int Expected(PositionSnap leader,PositionSnap follower)
+        {
+            if(follower.PlannedQuantity.HasValue)return follower.PlannedQuantity.Value;
+            if(follower.Sizing==null)return ExpectedSignedQuantity(leader.SignedQuantity,follower.Ratio,follower.MaxContracts);
+            return Math.Sign(leader.SignedQuantity)*SizingPolicy.PlanEntry(Math.Abs(leader.SignedQuantity),follower.Sizing).Quantity;
+        }
         public static int ExpectedSignedQuantity(int leaderSigned,double ratio,int maxContracts)
         {
             int sign=Math.Sign(leaderSigned);
@@ -1260,10 +1421,12 @@ namespace NinjaTrader.NinjaScript.AddOns.Kinfx
             if(string.IsNullOrWhiteSpace(leader.Instrument)||string.IsNullOrWhiteSpace(follower.Instrument)||!string.Equals(leader.Instrument,follower.Instrument,StringComparison.Ordinal))
                 return Finish(PositionConsistencyStatus.Unavailable,ReasonInstrument,Dash);
             if(!Fresh(leader,nowUtc,grace)||!Fresh(follower,nowUtc,grace))return Finish(PositionConsistencyStatus.Unavailable,ReasonStale,Dash);
+            // A detached position says nothing about how many distinct Fixed entries were copied.
+            if(!follower.PlannedQuantity.HasValue&&follower.Sizing!=null&&follower.Sizing.SizingMode=="Fixed")return NotComparable();
             if(Awaiting(leader,follower,nowUtc,grace))return Finish(PositionConsistencyStatus.WaitingReports,ReasonWaiting,"wait");
             if(leader.SignedQuantity==0||leader.SignedQuantity==int.MinValue)return Finish(PositionConsistencyStatus.Unavailable,ReasonLeaderFlat,Dash);
             if(!ScaleOk(follower))return Finish(PositionConsistencyStatus.Unavailable,ReasonScale,Dash);
-            int expected=ExpectedSignedQuantity(leader.SignedQuantity,follower.Ratio,follower.MaxContracts);
+            int expected=Expected(leader,follower);
             long deltaLong=(long)follower.SignedQuantity-expected;
             if(deltaLong>int.MaxValue||deltaLong<int.MinValue)return Finish(PositionConsistencyStatus.Unavailable,ReasonNotComparable,Dash);
             int qtyDelta=(int)deltaLong;
@@ -1318,7 +1481,7 @@ namespace NinjaTrader.NinjaScript.AddOns.Kinfx
             // EvidenceMark.Version counts changes on that account alone. Grace follows the leader evidence time.
             if(!WithinReportGrace(leader,nowUtc,grace))return false;
             if(leader.SignedQuantity!=0&&leader.SignedQuantity!=int.MinValue&&!ScaleOk(follower))return false;
-            int expected=leader.SignedQuantity==0||leader.SignedQuantity==int.MinValue?0:ExpectedSignedQuantity(leader.SignedQuantity,follower.Ratio,follower.MaxContracts);
+            int expected=leader.SignedQuantity==0||leader.SignedQuantity==int.MinValue?0:Expected(leader,follower);
             return follower.SignedQuantity!=expected;
         }
         static bool WithinReportGrace(PositionSnap leader,DateTime nowUtc,TimeSpan grace)
@@ -1380,6 +1543,12 @@ namespace NinjaTrader.NinjaScript.AddOns.Kinfx
     }
     public static class DisplayPrefs
     {
+        public sealed class Settings
+        {
+            public int AvgWarnTicks=DefaultAvgWarnTicks;
+            public bool ShowCurrency=true;
+            public string Density="Comfortable";
+        }
         public const int DefaultAvgWarnTicks=1;
         public const int MaxAvgWarnTicks=100;
         public static bool TryParseTicks(string text,out int ticks)
@@ -1506,16 +1675,11 @@ namespace NinjaTrader.NinjaScript.AddOns.Kinfx
         static System.Collections.Generic.Dictionary<string, string[]> Build()
         {
             var t = new System.Collections.Generic.Dictionary<string, string[]>(StringComparer.Ordinal);
-            t["REVIEW HOLD · TRADING DISABLED"] = new[] { "審查封鎖 · 交易已停用", "レビュー保留 · 取引無効", "검토 보류 · 거래 비활성화" };
-            t["REVIEW HOLD: copying unavailable until engine safety issues are fixed"] = new[] { "審查封鎖：在引擎安全問題修復前，無法跟單", "レビュー保留：エンジンの安全上の問題が修正されるまでコピー不可", "검토 보류: 엔진 안전 문제가 해결될 때까지 복사 불가" };
-            t["REVIEW HOLD: Start / Flatten / bulk risk disabled. ATM means order mirroring, not a follower native ATM. No real or simulation orders were submitted by this build verification."] = new[] { "審查封鎖：Start / Flatten / 批次風控已停用。ATM 指委託單鏡像，並非跟單帳戶的原生 ATM。本次建置驗證未提交任何真實或模擬委託單。", "レビュー保留：Start / Flatten / 一括リスクは無効。ATM は注文のミラーリングを意味し、フォロワーのネイティブ ATM ではない。このビルド検証では実際の注文もシミュレーション注文も送信されていない。", "검토 보류: Start / Flatten / 일괄 리스크가 비활성화되었습니다. ATM은 주문 미러링을 의미하며 팔로워의 네이티브 ATM이 아닙니다. 이 빌드 검증에서는 실거래 주문도 시뮬레이션 주문도 전송되지 않았습니다." };
             t["Leader"] = new[] { "主帳戶", "リーダー", "리더" };
             t["Ratio is not a positive number"] = new[] { "比例不是正數", "比率が正の数ではない", "비율이 양수가 아님" };
-            t["On divergence = FlattenOnce is saved but NOT active in this alpha: the engine only locks and notifies, it never flattens by itself"] = new[] { "On divergence = FlattenOnce 已儲存，但在此 alpha 版本中「未啟用」：引擎僅會鎖定並通知，絕不會自行平倉", "On divergence = FlattenOnce は保存されるが、このアルファ版では有効ではない：エンジンはロックと通知のみ行い、自動で全決済することはない", "On divergence = FlattenOnce는 저장되지만 이 알파 버전에서는 활성화되지 않습니다: 엔진은 잠금과 알림만 수행하며 스스로 청산하지 않습니다" };
             t["no daily target and no daily loss limit (0 = off)"] = new[] { "無每日目標，亦無每日虧損上限（0 = 關閉）", "日次目標なし、日次損失上限なし（0 = オフ）", "일일 목표 없음, 일일 손실 한도 없음 (0 = 끔)" };
             t["no daily loss limit (0 = off)"] = new[] { "無每日虧損上限（0 = 關閉）", "日次損失上限なし（0 = オフ）", "일일 손실 한도 없음 (0 = 끔)" };
             t["no daily target (0 = off)"] = new[] { "無每日目標（0 = 關閉）", "日次目標なし（0 = オフ）", "일일 목표 없음 (0 = 끔)" };
-            t["On divergence must be Notify or FlattenOnce"] = new[] { "On divergence 必須為 Notify 或 FlattenOnce", "On divergence は Notify または FlattenOnce でなければならない", "On divergence는 Notify 또는 FlattenOnce여야 합니다" };
             t["Telemetry error"] = new[] { "遙測錯誤", "テレメトリーエラー", "텔레메트리 오류" };
             t["Target hit"] = new[] { "已達目標", "目標達成", "목표 도달" };
             t["Cancelling"] = new[] { "取消中", "取消中", "취소 중" };
@@ -1554,12 +1718,11 @@ namespace NinjaTrader.NinjaScript.AddOns.Kinfx
             t["Flatten this account only"] = new[] { "僅平倉此帳戶", "この口座のみ全決済", "이 계좌만 청산" };
             t["Flatten ONE account (confirmation names it). Not the same as OFF: OFF keeps the position, Flat closes it."] = new[] { "僅平倉「一個」帳戶（確認視窗會列出帳戶名稱）。與 OFF 不同：OFF 保留持倉，平倉則會平掉持倉。", "1 つの口座のみ全決済（確認画面に口座名が表示される）。OFF とは異なる：OFF はポジションを維持し、全決済はポジションを決済する。", "계좌 하나만 청산 (확인 창에 계좌 이름 표시). OFF와 다름: OFF는 포지션을 유지하고 청산은 포지션을 닫습니다." };
             t[" · green / amber / red / off"] = new[] { " · 綠 / 琥珀 / 紅 / 關閉", " · 緑 / 琥珀 / 赤 / オフ", " · 녹색 / 주황 / 빨강 / 끔" };
-            t["Tgt"] = new[] { "Tgt", "Tgt", "Tgt" };
-            t["DLL"] = new[] { "DLL", "DLL", "DLL" };
+            t["Tgt"] = new[] { "目標", "目標", "목표" };
+            t["DLL"] = new[] { "每日虧損上限", "日次損失上限", "일일 손실 한도" };
             t["Qty"] = new[] { "數量", "数量", "수량" };
             t["Bal"] = new[] { "餘額", "残高", "잔고" };
             t["DEMO · NO TRADES"] = new[] { "示範 · 無交易", "デモ · 取引なし", "데모 · 거래 없음" };
-            t["Simulation leader account · no live opt-in"] = new[] { "模擬主帳戶 · 未選擇實盤", "シミュレーションのリーダー口座 · ライブ未許可", "시뮬레이션 리더 계좌 · 실거래 미승인" };
             t["Lead"] = new[] { "主帳", "リーダー", "리더" };
             t["Exact instrument"] = new[] { "確切商品", "正確な銘柄", "정확한 종목" };
             t["Inst"] = new[] { "商品", "銘柄", "종목" };
@@ -1586,7 +1749,6 @@ namespace NinjaTrader.NinjaScript.AddOns.Kinfx
             t["Div: notify"] = new[] { "偏離：通知", "乖離：通知", "불일치: 알림" };
             t["On divergence: only lock, show red and notify (default) for highlighted accounts"] = new[] { "發生偏離時：僅鎖定、以紅色顯示並通知（預設）（套用於選取的帳戶）", "乖離発生時：ロック、赤表示、通知のみ（デフォルト）（選択中の口座）", "불일치 발생 시: 잠금, 빨간색 표시 및 알림만 수행(기본값) (선택한 계좌)" };
             t["Div: flatten 1x"] = new[] { "偏離：平倉 1 次", "乖離：全決済 1回", "불일치: 청산 1회" };
-            t["On divergence: request ONE flatten, never retried (saved only; NOT active in this alpha) for highlighted accounts"] = new[] { "發生偏離時：僅請求一次平倉，不會重試（僅儲存；本 alpha 版本中尚未啟用）（套用於選取的帳戶）", "乖離発生時：全決済を1回だけ要求、再試行なし（保存のみ；このアルファ版では有効ではありません）（選択中の口座）", "불일치 발생 시: 청산을 1회만 요청하며 재시도하지 않음(저장만 됨; 이 알파 버전에서는 활성화되지 않음) (선택한 계좌)" };
             t["From Leader"] = new[] { "取自主帳戶", "リーダーから", "리더에서" };
             t["Copy the leader row's Tgt / DLL / ATM to highlighted followers (all visible if none highlighted). One-time copy; edit any row afterwards. Ratio and ticks are not copied."] = new[] { "將主帳戶列的 Tgt / DLL / ATM 複製到選取的跟單帳戶（若未選取則套用於所有可見者）。僅複製一次；之後可自行編輯任一列。比例與勾選不會被複製。", "リーダー行の Tgt / DLL / ATM を選択中のフォロワーにコピー（未選択の場合は表示中のすべて）。1回限りのコピー；以後は各行を編集可能。比率とチェックはコピーされません。", "리더 행의 Tgt / DLL / ATM을 선택한 팔로워에 복사합니다(선택이 없으면 표시된 모든 팔로워). 1회성 복사이며 이후 각 행을 편집할 수 있습니다. 비율과 선택 표시는 복사되지 않습니다." };
             t["Optional display alias"] = new[] { "選填顯示別名", "表示エイリアス（任意）", "표시 별칭(선택)" };
@@ -1596,19 +1758,15 @@ namespace NinjaTrader.NinjaScript.AddOns.Kinfx
             t["Observed session P/L in account currency · baseline is not historical daily accounting"] = new[] { "以帳戶幣別計的觀察到的本次連線 P/L · 基準值並非歷史每日帳務", "口座通貨での観測セッション P/L · ベースラインは過去の日次会計ではありません", "계좌 통화 기준 관측된 세션 P/L · 기준값은 과거 일일 회계가 아님" };
             t["CashValue in account currency; not NetLiquidation / net equity"] = new[] { "以帳戶幣別計的 CashValue；並非 NetLiquidation / 淨值", "口座通貨の CashValue；NetLiquidation / 純資産ではありません", "계좌 통화 기준 CashValue; NetLiquidation / 순자산이 아님" };
             t["Batch risk / presets"] = new[] { "批次風控 / 預設組合", "一括リスク / プリセット", "일괄 리스크 / 프리셋" };
-            t["Batch risk / presets · review hold"] = new[] { "批次風控 / 預設組合 · 審查封鎖", "一括リスク / プリセット · レビュー保留", "일괄 리스크 / 프리셋 · 검토 보류" };
             t["Save settings"] = new[] { "儲存設定", "設定を保存", "설정 저장" };
             t["Trading-day boundary / timezone"] = new[] { "交易日分界 / 時區", "取引日の境界 / タイムゾーン", "거래일 경계 / 시간대" };
             t["Pause highlighted accounts"] = new[] { "暫停選取的帳戶", "選択中の口座を一時停止", "선택한 계좌 일시정지" };
             t["Resume highlighted accounts · latch unchanged / no auto-arm"] = new[] { "恢復選取的帳戶 · 鎖存狀態不變 / 不會自動武裝", "選択中の口座を再開 · ラッチは変更なし / 自動アームなし", "선택한 계좌 재개 · 래치 변경 없음 / 자동 활성화 없음" };
             t["Flatten highlighted accounts (market-closes their positions)"] = new[] { "平倉選取的帳戶（以市價平掉其持倉）", "選択中の口座を全決済（ポジションを成行で決済）", "선택한 계좌 청산(포지션을 시장가로 청산)" };
-            t["Flatten highlighted accounts · review hold"] = new[] { "平倉選取的帳戶 · 審查封鎖", "選択中の口座を全決済 · レビュー保留", "선택한 계좌 청산 · 검토 보류" };
-            t["Flatten ALL displayed accounts (market-closes every position shown)"] = new[] { "平倉所有顯示的帳戶（以市價平掉所示的每一筆持倉）", "表示中のすべての口座を全決済（表示中のすべてのポジションを成行で決済）", "표시된 모든 계좌 청산(표시된 모든 포지션을 시장가로 청산)" };
-            t["Flatten all displayed accounts · review hold"] = new[] { "平倉所有顯示的帳戶 · 審查封鎖", "表示中のすべての口座を全決済 · レビュー保留", "표시된 모든 계좌 청산 · 검토 보류" };
-            t["Live (RO)"] = new[] { "即時（唯讀）", "ライブ（読取専用）", "라이브(읽기 전용)" };
-            t["Display live accounts read-only · live copying blocked"] = new[] { "以唯讀方式顯示即時帳戶 · 禁止即時帳戶跟單", "ライブ口座を読取専用で表示 · ライブ口座へのコピーはブロック", "라이브 계좌를 읽기 전용으로 표시 · 라이브 복사 차단됨" };
             t["Grp"] = new[] { "組", "グル", "그룹" };
             t["Group account rows"] = new[] { "帳戶列分組", "口座行をグループ化", "계좌 행 그룹화" };
+            t["Dry run"] = new[] { "試運行", "ドライラン", "드라이런" };
+            t["DRY RUN: decide and log every order, cancel and flatten as \"DRY RUN would send ...\" but send NOTHING. Fixed for the whole session: change it only while stopped."] = new[] { "DRY RUN（試運行）：決定並記錄每一筆下單、取消與平倉為「DRY RUN would send ...」，但不會送出任何內容。整個連線期間固定：僅能在停止時變更。", "DRY RUN（ドライラン）：すべての注文・取消・全決済を判断し「DRY RUN would send ...」としてログに記録しますが、何も送信しません。セッション中は固定：変更は停止中のみ可能。", "DRY RUN(드라이런): 모든 주문, 취소, 청산을 판단하여 \"DRY RUN would send ...\"로 기록하지만 아무것도 전송하지 않습니다. 세션 전체 동안 고정: 중지 상태에서만 변경할 수 있습니다." };
             t["Broker account"] = new[] { "券商帳戶", "ブローカー口座", "브로커 계좌" };
             t["Display alias"] = new[] { "顯示別名", "表示エイリアス", "표시 별칭" };
             t["Account group"] = new[] { "帳戶群組", "口座グループ", "계좌 그룹" };
@@ -1622,7 +1780,7 @@ namespace NinjaTrader.NinjaScript.AddOns.Kinfx
             t["Signed position"] = new[] { "帶正負號的持倉", "符号付きポジション", "부호 있는 포지션" };
             t["Connection status"] = new[] { "連線狀態", "接続ステータス", "연결 상태" };
             t["St"] = new[] { "狀態", "状態", "상태" };
-            t["Status"] = new[] { "狀態", "ステータス", "상태" };
+            t["Status"] = new[] { "狀態", "状態", "상태" };
             t["Copier / risk state"] = new[] { "跟單 / 風控狀態", "コピー / リスク状態", "복사 / 리스크 상태" };
             t["Preset"] = new[] { "預設組合", "プリセット", "프리셋" };
             t["Editable firm template"] = new[] { "可編輯的券商範本", "編集可能なファーム用テンプレート", "편집 가능한 펌 템플릿" };
@@ -1633,7 +1791,6 @@ namespace NinjaTrader.NinjaScript.AddOns.Kinfx
             t["Clear log"] = new[] { "清除日誌", "ログをクリア", "로그 지우기" };
             t["Clear this log view (does not affect settings, orders or saved latches)"] = new[] { "清除此日誌檢視（不影響設定、委託單或已儲存的鎖存）", "このログ表示をクリア（設定・注文・保存済みラッチには影響しません）", "이 로그 보기 지우기(설정, 주문, 저장된 래치에는 영향 없음)" };
             t["Demo / not broker data"] = new[] { "示範 / 非券商資料", "デモ / ブローカーデータではありません", "데모 / 브로커 데이터 아님" };
-            t["Locked while attached or on review hold"] = new[] { "連線期間或審查封鎖時已鎖定", "接続中またはレビュー保留中はロック", "연결 중이거나 검토 보류 중에는 잠김" };
             t["Highlight at least one follower account first"] = new[] { "請先選取至少一個跟單帳戶", "先にフォロワー口座を1つ以上選択してください", "먼저 팔로워 계좌를 하나 이상 선택하세요" };
             t["Enter a plain amount like 1000 (0 = off); no commas, signs or text"] = new[] { "請輸入純數字金額，例如 1000（0 = 關閉）；不可含逗號、符號或文字", "1000 のような数字のみの金額を入力（0 = オフ）。カンマ・符号・文字は不可", "1000처럼 숫자만 입력하세요 (0 = 끔). 쉼표, 부호, 문자는 사용할 수 없습니다" };
             t["ATM value must be on or off"] = new[] { "ATM 值必須為開啟或關閉", "ATM の値はオンまたはオフにしてください", "ATM 값은 켜짐 또는 꺼짐이어야 합니다" };
@@ -1643,15 +1800,11 @@ namespace NinjaTrader.NinjaScript.AddOns.Kinfx
             t["Leader Tgt / DLL are not valid amounts"] = new[] { "主帳戶的 Tgt / DLL 不是有效金額", "リーダーの Tgt / DLL が有効な金額ではありません", "리더의 Tgt / DLL이 유효한 금액이 아닙니다" };
             t["Copied leader Tgt / DLL / ATM to followers (one-time); Ratio and ticks unchanged. Edit any row to fine-tune."] = new[] { "已將主帳戶的 Tgt / DLL / ATM 複製到跟單帳戶（僅一次）；比例與跳動點數未變更。可編輯任一列進行微調。", "リーダーの Tgt / DLL / ATM をフォロワーにコピーしました（1回のみ）。比率とティックは変更なし。任意の行を編集して微調整できます。", "리더의 Tgt / DLL / ATM을 팔로워에 복사했습니다 (1회성). 비율과 틱은 변경되지 않았습니다. 행을 편집하여 세부 조정할 수 있습니다." };
             t["Mixed CCY"] = new[] { "混合 CCY", "CCY 混在", "CCY 혼합" };
-            t["REVIEW HOLD · unexpected attachment"] = new[] { "審查封鎖 · 非預期的附加項目", "レビュー保留 · 想定外のアタッチメント", "검토 보류 · 예상치 못한 첨부" };
             t["Error — guarded pause; verify exposure manually"] = new[] { "錯誤 — 保護性暫停；請手動確認持倉風險", "エラー — ガード付き一時停止。エクスポージャーを手動で確認してください", "오류 — 보호 일시정지; 노출 포지션을 수동으로 확인하세요" };
-            t["PUBLIC ALPHA SAFETY HOLD — Start blocked for ALL providers, including Sim / Playback. Trading DISABLED."] = new[] { "公開 Alpha 安全封鎖 — 所有報價/交易供應端（含 Sim / Playback）均禁止開始。交易已停用。", "パブリックアルファ安全保留 — Sim / Playback を含む全プロバイダーで開始をブロック。取引は無効。", "퍼블릭 알파 안전 보류 — Sim / Playback을 포함한 모든 제공자에서 시작이 차단되었습니다. 거래 비활성화." };
-            t["ALL-ACCOUNT SAFETY HOLD — Start blocked, including Simulator / Playback. UI preview only; provider acceptance unverified."] = new[] { "全帳戶安全封鎖 — 禁止開始，包含 Simulator / Playback。僅為介面預覽；供應端接受狀況未經驗證。", "全口座安全保留 — Simulator / Playback を含め開始をブロック。UI プレビューのみ。プロバイダーの受理は未確認。", "전체 계좌 안전 보류 — Simulator / Playback을 포함하여 시작이 차단되었습니다. UI 미리보기 전용; 제공자 수락 여부는 확인되지 않았습니다." };
             t["Already managing a session. Stop while flat first."] = new[] { "已在管理一個工作階段。請先於持倉歸零後停止。", "すでにセッションを管理中。先にフラット後に停止してください。", "이미 세션을 관리 중입니다. 먼저 청산 후 중지하세요." };
-            t["LIVE BLOCKED in v0.2. Only Simulator / Playback; no live override is provided."] = new[] { "v0.2 禁止實盤。僅支援 Simulator / Playback；不提供實盤覆寫選項。", "v0.2 ではライブをブロック。Simulator / Playback のみ。ライブへの上書き手段はありません。", "v0.2에서는 실거래가 차단됩니다. Simulator / Playback만 지원하며 실거래 우회 옵션은 제공되지 않습니다." };
-            t["Start refused: select unlocked, valid followers."] = new[] { "已拒絕開始：請選取未鎖定且有效的跟單帳戶。", "開始を拒否: ロックされていない有効なフォロワーを選択してください。", "시작 거부: 잠기지 않은 유효한 팔로워를 선택하세요." };
-            t["Start refused: all selected accounts must be connected."] = new[] { "已拒絕開始：所有已選帳戶都必須已連線。", "開始を拒否: 選択したすべての口座が接続されている必要があります。", "시작 거부: 선택한 모든 계좌가 연결되어 있어야 합니다." };
-            t["Start refused: another copier window owns one of these accounts."] = new[] { "已拒絕開始：另一個跟單視窗正在管理其中一個帳戶。", "開始を拒否: 別のコピーウィンドウがこれらの口座の1つを管理しています。", "시작 거부: 다른 복사 창이 이 계좌 중 하나를 관리하고 있습니다." };
+            t["Start refused: select unlocked, valid followers."] = new[] { "請選擇未鎖定且設定有效的跟單帳戶。", "ロックされていない有効なフォロワーを選択してください。", "잠금이 해제된 유효한 팔로워 계좌를 선택하세요." };
+            t["Start refused: all selected accounts must be connected."] = new[] { "所有所選帳戶均須已連線。", "選択した全口座を接続してください。", "선택한 모든 계좌가 연결되어 있어야 합니다." };
+            t["Start refused: another copier window owns one of these accounts."] = new[] { "另一個跟單視窗正在管理其中一個帳戶。", "別のコピー画面が対象口座を管理しています。", "다른 복사 창에서 선택한 계좌 중 하나를 관리하고 있습니다." };
             t["Start superseded by guard"] = new[] { "開始已被防護取代", "開始はガードにより置き換えられました", "시작이 가드에 의해 대체됨" };
             t["Ambiguous provider order identity / transition — no catch-up, manual recovery required"] = new[] { "供應端委託單身分／狀態轉換不明確 — 不補單，需人工處理", "プロバイダーの注文識別／遷移が曖昧 — キャッチアップなし、手動での復旧が必要", "제공자 주문 식별/전환이 모호함 — 캐치업 없음, 수동 복구 필요" };
             t["Invalid / unsupported leader order — entries blocked"] = new[] { "無效／不支援的主帳戶委託單 — 已封鎖進場", "無効／未対応のリーダー注文 — エントリーをブロック", "유효하지 않거나 지원되지 않는 리더 주문 — 진입 차단" };
@@ -1692,8 +1845,6 @@ namespace NinjaTrader.NinjaScript.AddOns.Kinfx
             t["Paused NEW entries. Working entries may still fill; new exits and changes/cancels remain mirrored. Flatten explicitly to remove exposure."] = new[] { "已暫停新進場。掛單進場仍可能成交；新的出場單與修改／取消仍會同步鏡射。請明確執行平倉以移除持倉風險。", "新規エントリーを一時停止。待機中のエントリーは約定する可能性があります。新規決済と変更／キャンセルは引き続きミラーされます。エクスポージャーを解消するには明示的に全決済してください。", "신규 진입을 일시정지했습니다. 대기 중인 진입은 체결될 수 있으며, 신규 청산과 변경/취소는 계속 미러링됩니다. 노출을 제거하려면 명시적으로 청산하세요." };
             t["GUARDED PAUSE — stop blocked until owned executions reconcile flat / no working orders"] = new[] { "保護性暫停 — 在自有成交對帳為持倉歸零／無掛單前，禁止停止", "ガード付き一時停止 — 自己の約定がフラット／待機注文なしで照合されるまで停止をブロック", "보호 일시정지 — 자체 체결이 청산/대기 주문 없음으로 대조될 때까지 중지가 차단됨" };
             t["Stop refused: unresolved execution / order evidence. Manual reconciliation required; coverage is not guaranteed."] = new[] { "已拒絕停止：存在未解決的成交／委託單證據。需人工核對；不保證已有保護。", "停止を拒否: 未解決の約定／注文の証跡があります。手動での照合が必要。保護は保証されません。", "중지 거부: 해결되지 않은 체결/주문 증거가 있습니다. 수동 대조 필요; 보호는 보장되지 않습니다." };
-            t["PUBLIC ALPHA SAFETY HOLD — Flatten blocked for ALL providers, including Sim / Playback. Trading DISABLED."] = new[] { "公開 Alpha 安全封鎖 — 所有報價/交易供應端（含 Sim / Playback）均禁止平倉。交易已停用。", "パブリックアルファ安全保留 — Sim / Playback を含む全プロバイダーで全決済をブロック。取引は無効。", "퍼블릭 알파 안전 보류 — Sim / Playback을 포함한 모든 제공자에서 청산이 차단되었습니다. 거래 비활성화." };
-            t["ALL-ACCOUNT SAFETY HOLD — Flatten blocked for every account. No trading actions authorized."] = new[] { "全帳戶安全封鎖 — 所有帳戶均禁止平倉。未授權任何交易動作。", "全口座安全保留 — 全口座で全決済をブロック。取引アクションは一切許可されません。", "전체 계좌 안전 보류 — 모든 계좌에서 청산이 차단되었습니다. 어떤 거래 동작도 허용되지 않습니다." };
             t["Flatten blocked: another copier owns an account in this scope."] = new[] { "已封鎖平倉：另一個跟單程式擁有此範圍內的帳戶。", "全決済をブロック: この範囲内の口座を別のコピーが所有しています。", "청산 차단: 다른 복사 프로그램이 이 범위의 계좌를 소유하고 있습니다." };
             t["Flatten leader blocked: other managed followers still have exposure/working orders. Include all managed followers or flatten followers first."] = new[] { "已封鎖主帳戶平倉：其他受管理的跟單帳戶仍有持倉／掛單。請納入所有受管理的跟單帳戶，或先平倉跟單帳戶。", "リーダーの全決済をブロック: 他の管理対象フォロワーにまだエクスポージャー／待機注文があります。管理対象のフォロワーをすべて含めるか、先にフォロワーを全決済してください。", "리더 청산 차단: 다른 관리 대상 팔로워에 아직 노출/대기 주문이 있습니다. 관리 대상 팔로워를 모두 포함하거나 팔로워를 먼저 청산하세요." };
             t["Request threw — provider acceptance unknown"] = new[] { "請求拋出例外 — 供應端是否已接受未知", "リクエストが例外をスロー — プロバイダーの受理は不明", "요청에서 예외 발생 — 제공자 수락 여부를 알 수 없음" };
@@ -1703,24 +1854,19 @@ namespace NinjaTrader.NinjaScript.AddOns.Kinfx
             t["Close refused: owned executions / orders unresolved; callbacks and ownership retained. Resolve manually before closing."] = new[] { "拒絕關閉：自有成交／委託尚未解決；回呼與所有權仍保留。請先手動處理後再關閉。", "クローズを拒否：自己の約定／注文が未解決；コールバックと所有権は保持。クローズ前に手動で解決してください。", "닫기 거부: 소유한 체결/주문이 미해결; 콜백과 소유권 유지. 닫기 전에 수동으로 해결하십시오." };
             t["Refresh blocked while managing a session."] = new[] { "管理工作階段期間無法重新整理。", "セッション管理中は更新できません。", "세션 관리 중에는 새로고침할 수 없습니다." };
             t["Settings NOT saved: correct invalid per-account Ratio / row values first."] = new[] { "設定未儲存：請先修正各帳戶無效的比例／列數值。", "設定は保存されていません：口座ごとの無効な比率／行の値を先に修正してください。", "설정이 저장되지 않았습니다: 계좌별 잘못된 비율/행 값을 먼저 수정하십시오." };
-            t["REVIEW HOLD: trading and bulk edits disabled. Inspect Dashboard only; use native NT8 for positions."] = new[] { "審查封鎖：交易與批次編輯已停用。僅可檢視儀表板；持倉請使用 NT8 原生介面。", "レビュー保留：取引と一括編集は無効。ダッシュボードの確認のみ可；ポジションはネイティブの NT8 を使用。", "검토 보류: 거래 및 일괄 편집 비활성화. 대시보드만 확인 가능; 포지션은 NT8 기본 화면을 사용하십시오." };
             t["Settings saved; startup stays disarmed."] = new[] { "設定已儲存；啟動維持未武裝狀態。", "設定を保存しました；起動時は非アーム状態のまま。", "설정이 저장되었습니다; 시작 시 비무장 상태 유지." };
             t["Settings / enabled edits blocked during session. Pause per account or stop when flat first."] = new[] { "工作階段期間無法編輯設定／啟用狀態。請先依帳戶暫停，或於持倉歸零後停止。", "セッション中は設定／有効化の編集不可。先に口座ごとに一時停止するか、フラット後に停止してください。", "세션 중에는 설정/활성화 편집이 차단됩니다. 먼저 계좌별로 일시정지하거나 청산 후 중지하십시오." };
             t["Start refused: unresolved inline validation error."] = new[] { "拒絕開始：尚有未解決的內嵌驗證錯誤。", "開始を拒否：未解決のインライン検証エラーがあります。", "시작 거부: 해결되지 않은 인라인 검증 오류가 있습니다." };
             t["Start blocked: settings persistence error. Review / reset while disarmed."] = new[] { "開始已封鎖：設定持久化錯誤。請於未武裝狀態下檢視／重設。", "開始をブロック：設定の永続化エラー。非アーム状態で確認／リセットしてください。", "시작 차단: 설정 저장 오류. 비무장 상태에서 검토/초기화하십시오." };
-            t["Choose a simulation leader."] = new[] { "請選擇模擬主帳戶。", "シミュレーションのリーダーを選択してください。", "시뮬레이션 리더를 선택하십시오." };
             t["Unknown exact instrument."] = new[] { "商品不明確。", "銘柄を特定できません。", "정확한 종목을 알 수 없습니다." };
             t["Enable at least one unpaused follower."] = new[] { "請至少啟用一個未暫停的跟單帳戶。", "一時停止中でないフォロワーを少なくとも1つ有効にしてください。", "일시정지되지 않은 팔로워를 하나 이상 활성화하십시오." };
             t["Invalid finite settings or risk-latched follower. Review Settings / confirmed reset."] = new[] { "有限數值設定無效，或跟單帳戶已觸發風控鎖存。請檢視設定／確認後重設。", "有限値の設定が無効、またはリスクラッチ中のフォロワーがあります。設定を確認／確認付きリセットしてください。", "유한 값 설정이 잘못되었거나 리스크 래치된 팔로워가 있습니다. 설정을 검토/확인 후 초기화하십시오." };
             t["Use global guarded pause for leader."] = new[] { "請對主帳戶使用全域保護性暫停。", "リーダーにはグローバルのガード付き一時停止を使用してください。", "리더에는 전체 보호 일시정지를 사용하십시오." };
             t["Select accounts first."] = new[] { "請先選取帳戶。", "先に口座を選択してください。", "먼저 계좌를 선택하십시오." };
-            t["Stop flat before risk edits. Active engine uses immutable settings snapshots."] = new[] { "請先於持倉歸零後停止，再編輯風控。運行中的引擎使用不可變的設定快照。", "リスク編集の前にフラット後に停止してください。稼働中のエンジンは不変の設定スナップショットを使用します。", "리스크 편집 전에 청산 후 중지하십시오. 실행 중인 엔진은 변경 불가능한 설정 스냅샷을 사용합니다." };
+            t["Stop flat before risk edits. Active engine uses immutable settings snapshots."] = new[] { "請在平倉後停止跟單，再修改風控設定。運行期間使用已固定的設定。", "決済して停止した後にリスク設定を変更してください。稼働中の設定は固定されています。", "청산 후 복사를 중지한 다음 위험 설정을 수정하세요. 실행 중에는 설정이 고정됩니다." };
             t["Flat: no account."] = new[] { "平倉：無帳戶。", "決済：口座なし。", "청산: 계좌 없음." };
-            t["REVIEW HOLD: Flat disabled."] = new[] { "審查封鎖：平倉已停用。", "レビュー保留：決済は無効。", "검토 보류: 청산 비활성화." };
-            t["Flat: the leader row is not a follower; use Flatten all or flatten it in NinjaTrader."] = new[] { "平倉：主帳戶列並非跟單帳戶；請使用「全部平倉」，或於 NinjaTrader 中自行平倉。", "決済：リーダー行はフォロワーではありません；「すべて全決済」を使うか、NinjaTrader で決済してください。", "청산: 리더 행은 팔로워가 아닙니다; 전체 청산을 사용하거나 NinjaTrader에서 직접 청산하십시오." };
             t["No accounts in flatten scope."] = new[] { "平倉範圍內沒有帳戶。", "全決済の対象範囲に口座がありません。", "청산 범위에 계좌가 없습니다." };
             t["Flatten: exact instrument unknown."] = new[] { "平倉：商品不明確。", "全決済：銘柄を特定できません。", "청산: 정확한 종목을 알 수 없습니다." };
-            t["Flatten refused: live account in scope; v0.2 simulation only."] = new[] { "拒絕平倉：範圍內含真實帳戶；v0.2 僅支援模擬。", "全決済を拒否：対象にライブ口座を含みます；v0.2 はシミュレーションのみ。", "청산 거부: 범위에 실계좌가 포함됨; v0.2는 시뮬레이션 전용." };
             t["Account list changed — will refresh when you finish editing."] = new[] { "帳戶清單已變更——將於編輯完成後重新整理。", "口座リストが変更されました——編集完了後に更新します。", "계좌 목록이 변경되었습니다 — 편집이 끝나면 새로고침합니다." };
             t["History required"] = new[] { "需要歷史資料", "履歴が必要", "기록 필요" };
             t["Settings invalid"] = new[] { "設定無效", "設定が無効", "설정 오류" };
@@ -1740,6 +1886,7 @@ namespace NinjaTrader.NinjaScript.AddOns.Kinfx
             t["\nSource PT "] = new[] { "\n來源 PT ", "\nソース PT ", "\n출처 PT " };
             t["\nSource: propfirmsdrama.com/full-comparison/ — 2026-10-02; TPT 2026-08-31. Verify current firm rules. Funded/eval stages differ; scaling may lower cap.\nDD amount is NOT an absolute equity floor. Con"] = new[] { "\n來源：propfirmsdrama.com/full-comparison/ — 2026-10-02；TPT 2026-08-31。請核對最新的公司規則。資助／評估階段不同；規模擴增可能降低上限。\nDD 金額並非絕對權益底線。Con", "\nソース：propfirmsdrama.com/full-comparison/ — 2026-10-02；TPT 2026-08-31。最新のファーム規則を確認すること。ファンデッド／評価の段階で異なる；スケーリングで上限が下がる場合あり。\nDD 金額は絶対的な資産下限ではありません。Con", "\n출처: propfirmsdrama.com/full-comparison/ — 2026-10-02; TPT 2026-08-31. 최신 회사 규정을 확인하십시오. 펀디드/평가 단계에 따라 다름; 스케일링으로 한도가 낮아질 수 있음.\nDD 금액은 절대적인 자산 하한이 아닙니다. Con" };
             t["No followers selected."] = new[] { "未選取跟單帳戶。", "フォロワーが選択されていません。", "선택된 팔로워가 없습니다." };
+            t["Dry run cannot be changed while a session is attached; stop flat first."] = new[] { "工作階段連線期間無法變更 Dry run（試運行）；請先於持倉歸零後停止。", "セッション接続中は Dry run（ドライラン）を変更できません；先にフラット後に停止してください。", "세션이 연결된 동안에는 Dry run(드라이런)을 변경할 수 없습니다; 먼저 청산 후 중지하십시오." };
             t["Activity detected while arming. Start again only when flat."] = new[] { "武裝期間偵測到活動。請僅在持倉歸零時再次開始。", "アーム中にアクティビティを検出しました。フラットのときのみ再度開始してください。", "무장 중 활동이 감지되었습니다. 청산 상태일 때만 다시 시작하십시오." };
             t["Risk guard latched at start; review telemetry/baseline."] = new[] { "啟動時風控防護已鎖存；請檢視遙測資料／基準值。", "開始時にリスクガードがラッチされました；テレメトリ／ベースラインを確認してください。", "시작 시 리스크 가드가 래치되었습니다; 텔레메트리/기준값을 검토하십시오." };
             t[" UNPROTECTED (no protective exit working) — check NinjaTrader now and place or flatten by hand; this copier will not create it"] = new[] { " 未受保護（無保護出場單在運作）——請立即檢查 NinjaTrader，並手動掛出保護單或平倉；本跟單程式不會自行建立", " 保護なし（保護決済注文が稼働していません）——今すぐ NinjaTrader を確認し、手動で注文を出すか全決済してください；このコピー機能は自動では作成しません", " 보호 없음(작동 중인 보호 청산 주문 없음) — 지금 NinjaTrader를 확인하고 수동으로 주문하거나 청산하십시오; 이 복사기는 자동으로 생성하지 않습니다" };
@@ -1794,13 +1941,12 @@ namespace NinjaTrader.NinjaScript.AddOns.Kinfx
             t["Connected"] = new[] { "已連線", "接続", "연결됨" };
             t["Connecting"] = new[] { "連線中", "接続中", "연결 중" };
             t["Synthetic"] = new[] { "模擬", "シンセティック", "합성" };
-            t["On"] = new[] { "開", "オン", "켜짐" };
+            t["On"] = new[] { "開", "オン", "켬" };
             t["Follower"] = new[] { "跟單帳戶", "フォロワー", "팔로워" };
             t["Target"] = new[] { "目標", "目標", "목표" };
             t["Loss"] = new[] { "虧損", "損失", "손실" };
             t["ENGINE ERROR: {0} — entries blocked; coverage unverified, manual recovery required"] = new[] { "引擎錯誤：{0} — 已封鎖進場；無法確認已有保護，需人工處理", "エンジンエラー: {0} — エントリーをブロックしました。保護は確認できません。手動での復旧が必要", "엔진 오류: {0} — 진입 차단됨. 보호 여부를 확인할 수 없음, 수동 복구 필요" };
             t["{0}: ATM exit mirroring OFF — nonmarket exits skipped; market closes only. No native ATM clone / autonomous protection."] = new[] { "{0}：ATM 出場鏡像為 OFF — 略過非市價出場單；僅執行市價平倉。無原生 ATM 複製／自主保護。", "{0}: ATM 決済ミラーリングが OFF — 成行以外の決済はスキップされ、成行決済のみ実行されます。ネイティブ ATM のクローン／自律的な保護はありません。", "{0}: ATM 청산 미러링 OFF — 시장가 외 청산은 건너뛰며 시장가 청산만 실행됩니다. 네이티브 ATM 복제/자율 보호 없음." };
-            t["Armed explicitly: {0} simulation follower(s)."] = new[] { "已明確啟用：{0} 個模擬跟單帳戶。", "明示的に有効化: {0} 件のシミュレーションフォロワー。", "명시적으로 활성화됨: 시뮬레이션 팔로워 {0}개." };
             t["COPYING — {0} / {1}"] = new[] { "跟單中 — {0} / {1}", "コピー中 — {0} / {1}", "복사 중 — {0} / {1}" };
             t["Start refused: {0}"] = new[] { "拒絕開始：{0}", "開始を拒否: {0}", "시작 거부됨: {0}" };
             t["Order error: {0}"] = new[] { "委託錯誤：{0}", "注文エラー: {0}", "주문 오류: {0}" };
@@ -1808,6 +1954,7 @@ namespace NinjaTrader.NinjaScript.AddOns.Kinfx
             t["PROVIDER DISPATCH ERROR: {0}"] = new[] { "供應端派送錯誤：{0}", "プロバイダーのディスパッチエラー: {0}", "제공자 디스패치 오류: {0}" };
             t["PROVIDER COMPLETION ERROR: {0}"] = new[] { "供應端完成處理錯誤：{0}", "プロバイダーの完了処理エラー: {0}", "제공자 완료 처리 오류: {0}" };
             t["{0}: provider call failed while engine stopping: {1}"] = new[] { "{0}：引擎停止期間供應端呼叫失敗：{1}", "{0}: エンジン停止中にプロバイダー呼び出しが失敗: {1}", "{0}: 엔진 중지 중 제공자 호출 실패: {1}" };
+            t["DRY RUN would send to {0}: {1}"] = new[] { "DRY RUN（試運行）將傳送至 {0}：{1}", "DRY RUN（ドライラン）: {0} に送信予定: {1}", "DRY RUN(드라이런) {0}(으)로 전송 예정: {1}" };
             t["Flatten {0}"] = new[] { "平倉 {0}", "全決済 {0}", "청산 {0}" };
             t["Change protective order to qty {0}"] = new[] { "將保護單數量變更為 {0}", "保護注文の数量を {0} に変更", "보호 주문 수량을 {0}(으)로 변경" };
             t["COPY {0} {1} {2} {3}"] = new[] { "跟單 {0} {1} {2} {3}", "コピー {0} {1} {2} {3}", "복사 {0} {1} {2} {3}" };
@@ -1823,20 +1970,19 @@ namespace NinjaTrader.NinjaScript.AddOns.Kinfx
             t["Telemetry error: {0}"] = new[] { "遙測錯誤：{0}", "テレメトリエラー: {0}", "텔레메트리 오류: {0}" };
             t["Entry cancellation unresolved: {0}"] = new[] { "進場取消未解決：{0}", "エントリーのキャンセルが未解決: {0}", "진입 취소 미해결: {0}" };
             t["{0}: Follow refused — clean, connected, unlocked session required"] = new[] { "{0}：拒絕跟隨 — 需要乾淨、已連線且未鎖定的工作階段", "{0}: フォローを拒否 — クリーンで接続済み、ロックされていないセッションが必要", "{0}: 팔로우 거부됨 — 정상적이고 연결되어 있으며 잠기지 않은 세션 필요" };
-            t["LIVE FLATTEN BLOCKED {0}"] = new[] { "即時平倉遭封鎖 {0}", "ライブ全決済がブロックされました {0}", "라이브 청산 차단됨 {0}" };
             t["Flatten request: {0} / {1} — verify flat, retry manually if error"] = new[] { "平倉請求：{0} / {1} — 請確認已平倉，若出錯請手動重試", "全決済リクエスト: {0} / {1} — フラットを確認し、エラーの場合は手動で再試行", "청산 요청: {0} / {1} — 청산 여부를 확인하고 오류 시 수동으로 재시도" };
             t["Flatten acceptance uncertain — existing protection retained; duplicate reductions blocked until explicit provider reconciliation: {0}"] = new[] { "平倉是否被接受無法確定 — 保留現有保護；在明確完成供應端對帳前，封鎖重複減倉：{0}", "全決済が受理されたか不明 — 既存の保護を維持。プロバイダーとの明示的な照合が完了するまで、重複した数量削減はブロックされます: {0}", "청산 수락 여부 불확실 — 기존 보호 유지; 제공자와 명시적으로 대조할 때까지 중복 감축 차단: {0}" };
             t["FLATTEN FAILED {0}: {1}"] = new[] { "平倉失敗 {0}：{1}", "全決済に失敗 {0}: {1}", "청산 실패 {0}: {1}" };
             t["Flat requested for {0} follower account(s); other accounts keep copying."] = new[] { "已對 {0} 個跟單帳戶請求平倉；其他帳戶持續跟單。", "{0} 件のフォロワー口座に決済をリクエストしました。他の口座はコピーを継続します。", "팔로워 계좌 {0}개에 청산을 요청했습니다. 다른 계좌는 계속 복사합니다." };
             t["{0}: flatten abandonment refused — in-flight / unknown working orders remain"] = new[] { "{0}：拒絕放棄平倉 — 仍有處理中／未知的掛單", "{0}: 全決済の中止を拒否 — 処理中／不明な待機中の注文が残っています", "{0}: 청산 포기 거부됨 — 처리 중/알 수 없는 대기 주문이 남아 있음" };
-            t["{0}: flatten abandonment refused — exposure evidence unresolved"] = new[] { "{0}：拒絕放棄平倉 — 風險部位證據尚未解決", "{0}: 全決済の中止を拒否 — エクスポージャーの証拠が未解決", "{0}: 청산 포기 거부됨 — 익스포저 증거 미해결" };
+            t["{0}: flatten abandonment refused — exposure evidence unresolved"] = new[] { "{0}：持倉證據尚未核實，無法放棄平倉請求。", "{0}：建玉が未確認のため決済要求を放棄できません。", "{0} 포지션이 확인되지 않아 청산 요청을 포기할 수 없습니다." };
             t["DURABLE LATCH WRITE FAILED: {0} / {1}. Entries paused; do not restart until reviewed."] = new[] { "持久鎖存寫入失敗：{0} / {1}。進場已暫停；審查完成前請勿重新啟動。", "永続ラッチの書き込みに失敗: {0} / {1}。エントリーを一時停止しました。確認が完了するまで再起動しないでください。", "영구 래치 쓰기 실패: {0} / {1}. 진입이 일시정지되었습니다. 검토 전에는 재시작하지 마십시오." };
             t["Settings index unreadable — Start blocked. {0}"] = new[] { "設定索引無法讀取 — 已封鎖開始。{0}", "設定インデックスを読み取れません — 開始をブロックしました。{0}", "설정 색인을 읽을 수 없음 — 시작이 차단되었습니다. {0}" };
             t["PERSISTENCE FAILURE — lock not durable; manual recovery required: {0}"] = new[] { "持久化失敗 — 鎖定未能持久保存；需人工處理：{0}", "永続化失敗 — ロックが永続化されていません；手動での復旧が必要：{0}", "영속화 실패 — 잠금이 영구 저장되지 않음; 수동 복구 필요: {0}" };
             t["Refresh error: {0}"] = new[] { "重新整理錯誤：{0}", "更新エラー：{0}", "새로고침 오류: {0}" };
             t["PERSISTENCE ERROR — entries paused, restart blocked until reviewed: {0}"] = new[] { "持久化錯誤 — 新進場已暫停，審查前禁止重新啟動：{0}", "永続化エラー — 新規エントリーは一時停止中、確認が完了するまで再起動をブロック：{0}", "영속화 오류 — 신규 진입 일시정지됨, 검토 전까지 재시작 차단: {0}" };
             t["UI action failed: {0}"] = new[] { "UI 操作失敗：{0}", "UI操作に失敗：{0}", "UI 작업 실패: {0}" };
-            t["Invalid baseline telemetry: {0}"] = new[] { "基準值遙測資料無效：{0}", "ベースラインのテレメトリが無効：{0}", "잘못된 기준값 텔레메트리: {0}" };
+            t["Invalid baseline telemetry: {0}"] = new[] { "基準數據無效：{0}", "基準値のデータが無効です。{0}", "기준값 데이터가 유효하지 않습니다. {0}" };
             t["{0}: Follow refused — account outside managed session; stop flat and select scope again."] = new[] { "{0}：已拒絕跟單 — 帳戶不在受管理的工作階段內；請在持倉歸零後停止，並重新選擇範圍。", "{0}：フォローを拒否 — 口座が管理対象セッション外です；フラットの状態で停止し、範囲を再選択してください。", "{0}: 팔로우 거부됨 — 계좌가 관리 세션 밖에 있음; 청산 후 중지하고 범위를 다시 선택하세요." };
             t["Applied editable risk snapshot to {0} account(s); per-account ratios / latch unchanged for bulk edits."] = new[] { "已將可編輯的風控快照套用至 {0} 個帳戶；批次編輯不會變更各帳戶的比例／鎖存。", "編集可能なリスクスナップショットを {0} 口座に適用；一括編集では口座ごとの比率／ラッチは変更されません。", "편집 가능한 리스크 스냅샷을 {0}개 계좌에 적용함; 일괄 편집 시 계좌별 비율/래치는 변경되지 않음." };
             t["Confirmed unlock: {0}; still disarmed."] = new[] { "已確認解除鎖定：{0}；仍為未啟動狀態。", "ロック解除を確認：{0}；引き続きディスアーム状態。", "잠금 해제 확인됨: {0}; 여전히 해제(disarmed) 상태." };
@@ -1866,7 +2012,6 @@ namespace NinjaTrader.NinjaScript.AddOns.Kinfx
             t["over Max {0}: that order is skipped, not reduced"] = new[] { "超過上限 {0}：該筆會整筆略過，不會減量", "最大 {0} を超えるため、その注文は丸ごと見送られます（減らしません）", "최대 {0} 초과: 그 주문은 줄이지 않고 통째로 건너뜁니다" };
             t["Over advisory limit: {0}%"] = new[] { "超出建議上限：{0}%", "推奨上限を超過：{0}%", "권고 한도 초과: {0}%" };
             t["Within advisory limit: {0}%"] = new[] { "在建議上限內：{0}%", "推奨上限内：{0}%", "권고 한도 이내: {0}%" };
-            t["Start simulation copying to exactly {0} follower account(s) on {1}?\n\n{2}\n\nLocal copier guards only. No adoption; all selected accounts must be flat / no working instrument orders."] = new[] { "要對 {1} 上恰好 {0} 個跟單帳戶開始模擬跟單嗎？\n\n{2}\n\n僅有本機跟單防護。不採納既有部位；所有已選帳戶必須為平倉狀態，且該商品無掛單。", "{1} の正確に {0} 口座のフォロワーへシミュレーションコピーを開始しますか？\n\n{2}\n\nローカルのコピーガードのみ。引き継ぎは行いません；選択した全口座がフラットで、銘柄の待機中の注文がない必要があります。", "{1}에서 정확히 {0}개 팔로워 계좌로 시뮬레이션 복사를 시작할까요?\n\n{2}\n\n로컬 복사 가드만 적용됨. 인수 없음; 선택한 모든 계좌는 청산 상태이고 해당 종목의 대기 주문이 없어야 함." };
             t["Account {0} remains LOCKED: {1}.\nRequest unlock? This does NOT arm copying; current risk conditions will be rechecked, baseline unchanged."] = new[] { "帳戶 {0} 仍為已鎖定：{1}。\n要申請解除鎖定嗎？這不會啟動跟單；將重新檢查目前的風控條件，基準值不變。", "口座 {0} は引き続きロック中：{1}。\nロック解除を要求しますか？コピーは開始されません；現在のリスク条件を再確認し、ベースラインは変更されません。", "계좌 {0}은(는) 여전히 잠김: {1}.\n잠금 해제를 요청할까요? 복사는 시작되지 않음; 현재 리스크 조건을 다시 확인하며 기준값은 변경되지 않음." };
             t["{0}{1}FLATTEN exactly {2} account(s), only {3}.\n{4}\nNew copies will be blocked BEFORE flatten requests. This cancels working orders and closes positions on that instrument. Retry/error remains visible."] = new[] { "{0}{1}對恰好 {2} 個帳戶平倉，僅限 {3}。\n{4}\n在送出平倉請求之前，將先封鎖新的跟單。此操作會取消掛單並平掉該商品的持倉。重試／錯誤仍會顯示。", "{0}{1}正確に {2} 口座を全決済、対象は {3} のみ。\n{4}\n全決済リクエストの前に新規コピーをブロックします。この操作は待機中の注文をキャンセルし、その銘柄のポジションを決済します。再試行／エラーは引き続き表示されます。", "{0}{1}정확히 {2}개 계좌를 청산, {3}만 대상.\n{4}\n청산 요청 전에 새 복사가 차단됩니다. 이 작업은 대기 주문을 취소하고 해당 종목의 포지션을 청산합니다. 재시도/오류는 계속 표시됩니다." };
             t["*** DRY RUN: nothing will be sent; decisions are only logged. ***"] = new[] { "*** DRY RUN（試運行）：不會送出任何內容；決策僅記錄於日誌。***", "*** DRY RUN（ドライラン）：何も送信されません；判断はログに記録されるのみ。***", "*** DRY RUN (드라이런): 아무것도 전송되지 않음; 결정은 로그에만 기록됨. ***" };
@@ -1886,7 +2031,7 @@ namespace NinjaTrader.NinjaScript.AddOns.Kinfx
             t["Disarmed"] = new[] { "未啟動", "アーム解除", "해제됨" };
             t["Disconnected"] = new[] { "已斷線", "切断", "연결 끊김" };
             t["Copy"] = new[] { "跟單", "コピー", "복사" };
-            t["Risk"] = new[] { "風控", "リスク", "리스크" };
+            t["Risk"] = new[] { "風控", "リスク", "위험" };
             t["Logs"] = new[] { "日誌", "ログ", "로그" };
             t["Language"] = new[] { "語言", "言語", "언어" };
             t["Settings"] = new[] { "設定", "設定", "설정" };
@@ -1907,13 +2052,11 @@ namespace NinjaTrader.NinjaScript.AddOns.Kinfx
             t["group support frontier changed before cancel authorization; cancellation NOT sent"] = new[] { "取消授權前群組支援邊界已變更；取消單未送出", "キャンセル承認の前にグループのサポート境界が変更されました。キャンセルは送信されていません", "취소 승인 전에 그룹 지원 경계가 변경됨; 취소는 전송되지 않음" };
             t["waiting protection frontier changed before submit authorization; submission NOT sent"] = new[] { "送出授權前等待中的保護邊界已變更；委託單未送出", "送信承認の前に待機中の保護境界が変更されました。送信されていません", "제출 승인 전에 대기 중인 보호 경계가 변경됨; 제출되지 않음" };
             t["Ask before:"] = new[] { "操作前確認：", "実行前に確認：", "실행 전 확인:" };
-            t["Untick to skip that confirmation window. Unlock and risk warnings are always asked."] = new[] { "取消勾選即略過該確認視窗。解鎖及風險警告一律會詢問。", "チェックを外すとその確認ウィンドウを省略します。ロック解除とリスク警告は常に確認します。", "체크를 해제하면 해당 확인 창을 건너뜁니다. 잠금 해제와 위험 경고는 항상 확인합니다." };
             t["Start"] = new[] { "開始", "開始", "시작" };
             t["Flat (row)"] = new[] { "單一帳戶平倉", "行の決済", "행 청산" };
             t["Flatten selected / all"] = new[] { "選取／全部平倉", "選択／全決済", "선택/전체 청산" };
             t["Confirm before Start (follower list and ratios)"] = new[] { "開始前確認（跟單帳戶清單及比例）", "開始前に確認（フォロワー一覧と比率）", "시작 전 확인(팔로워 목록 및 비율)" };
             t["Confirm before a row's Flat button closes that one account"] = new[] { "單行平倉按鈕平掉該帳戶前確認", "行の決済ボタンでその口座を決済する前に確認", "행의 청산 버튼으로 해당 계좌를 청산하기 전에 확인" };
-            t["Confirm before Flatten selected / Flatten all"] = new[] { "選取平倉／全部平倉前確認", "選択決済／全決済の前に確認", "선택 청산/전체 청산 전에 확인" };
             t["Limit flat on"] = new[] { "達限平倉：開", "上限で決済：オン", "한도 청산: 켜기" };
             t["Limit flat off"] = new[] { "達限平倉：關", "上限で決済：オフ", "한도 청산: 끄기" };
             t["When Tgt or DLL is hit: flatten that account once (never retried) for highlighted accounts"] = new[] { "選取的帳戶達到每日目標或每日虧損上限時：平倉該帳戶一次（不會重試）", "選択口座が日次目標または日次損失上限に達したとき：その口座を1回だけ決済（再試行なし）", "선택한 계좌가 일일 목표 또는 일일 손실 한도에 도달하면: 해당 계좌를 한 번 청산(재시도 없음)" };
@@ -1922,8 +2065,8 @@ namespace NinjaTrader.NinjaScript.AddOns.Kinfx
             t["Flat@Lim"] = new[] { "達限平倉", "上限決済", "한도청산" };
             t["Confirmation skipped (turned off on the Settings tab): {0}"] = new[] { "已略過確認（已在設定分頁關閉）：{0}", "確認を省略（設定タブでオフ）：{0}", "확인 생략(설정 탭에서 끔): {0}" };
             t["Confirmation turned back on: {0}"] = new[] { "已重新開啟確認：{0}", "確認を再びオン：{0}", "확인 다시 켬: {0}" };
-            t["Confirmation turned off: {0} (risk warnings and Unlock are still always asked)"] = new[] { "已關閉確認：{0}（風險警告及解鎖仍一律詢問）", "確認をオフ：{0}（リスク警告とロック解除は常に確認）", "확인 끔: {0} (위험 경고와 잠금 해제는 항상 확인)" };
-            t["Settings NOT saved: {0}"] = new[] { "設定未儲存：{0}", "設定は保存されていません：{0}", "설정이 저장되지 않았습니다: {0}" };
+            t["Settings NOT saved: {0}"] = new[] { "未能儲存設定：{0}", "設定を保存できませんでした。{0}", "설정을 저장하지 못했습니다. {0}" };
+            t["Dry run is ON: nothing will be sent."] = new[] { "試運行已開啟：不會傳送任何指令。", "ドライランはオン：何も送信されません。", "드라이런 켜짐: 아무것도 전송되지 않습니다." };
             t["{0}: dry run: no position was ever opened"] = new[] { "{0}：試運行：從未開倉", "{0}: ドライラン: ポジションは一度も建てられていません", "{0}: 드라이런: 포지션이 열린 적이 없습니다" };
             t["{0}: Flatten already in progress — not sent again; wait for confirmation or check NinjaTrader"] = new[] { "{0}：平倉已在進行中 — 不會重複傳送；請等待確認或查看 NinjaTrader", "{0}: 決済は処理中 — 再送信しません。確認を待つか NinjaTrader を確認してください", "{0}: 청산 진행 중 — 다시 보내지 않음; 확인을 기다리거나 NinjaTrader를 확인하십시오" };
             t["Exit order still working on a FLAT account — if it fills it opens a NEW position; cancel it in NinjaTrader"] = new[] { "已平倉帳戶仍有出場單在運作 — 一旦成交將開出新倉；請在 NinjaTrader 取消該委託", "決済済み口座で決済注文がまだ有効 — 約定すると新規ポジションになります。NinjaTrader で取消してください", "포지션이 없는 계좌에 청산 주문이 아직 작동 중 — 체결되면 새 포지션이 열립니다; NinjaTrader에서 취소하십시오" };
@@ -1934,10 +2077,6 @@ namespace NinjaTrader.NinjaScript.AddOns.Kinfx
             t["Columns"] = new[] { "欄位", "列", "열" };
             t["Show all columns"] = new[] { "顯示全部欄位", "すべての列を表示", "모든 열 표시" };
             t["Show or hide columns (also: right-click a column header). Saved for next time."] = new[] { "顯示或隱藏欄位（亦可在欄位標題按右鍵）。設定會保存。", "列の表示／非表示（列見出しの右クリックでも可）。次回も保持されます。", "열 표시/숨기기 (열 머리글 우클릭으로도 가능). 다음에도 유지됩니다." };
-            t["RISK WARNING: not confirmed as simulated: {0}\nKINFX cannot tell a prop-firm evaluation account from a funded or live account. If any of these is funded or live, REAL MONEY is at risk.\nYes = these are simulated / evaluation accounts; remember them (sim-allow.txt) so this is not asked again. No = cancel."] = new[] { "風險警告：以下帳戶尚未確認為模擬帳戶：{0}\nKINFX 無法分辨自營交易公司的考核帳戶與已注資或真實帳戶。若其中任何一個為已注資或真實帳戶，將涉及真實資金。\n是＝這些是模擬／考核帳戶，記住它們（sim-allow.txt），以後不再詢問。否＝取消。", "リスク警告：シミュレーションと未確認の口座：{0}\nKINFX はプロップファームの評価口座と資金提供済み／ライブ口座を区別できません。いずれかが資金提供済みまたはライブ口座の場合、実際の資金が危険にさらされます。\nはい＝これらはシミュレーション／評価口座です。記憶し（sim-allow.txt）、次回から確認しません。いいえ＝キャンセル。", "위험 경고: 시뮬레이션으로 확인되지 않은 계좌: {0}\nKINFX는 프롭펌 평가 계좌와 자금 지원 / 실거래 계좌를 구분할 수 없습니다. 이 중 하나라도 자금 지원 또는 실거래 계좌라면 실제 자금이 위험합니다.\n예 = 시뮬레이션 / 평가 계좌이며 기억합니다(sim-allow.txt), 다시 묻지 않습니다. 아니요 = 취소." };
-            t["Cancelled at the risk warning: {0}"] = new[] { "已在風險警告取消：{0}", "リスク警告でキャンセル：{0}", "위험 경고에서 취소: {0}" };
-            t["Account confirmation NOT saved, nothing sent: {0}"] = new[] { "帳戶確認未儲存，未傳送任何指令：{0}", "口座の確認は保存されず、何も送信されていません：{0}", "계좌 확인이 저장되지 않아 아무것도 전송되지 않았습니다: {0}" };
-            t["Confirmed as simulated by you (saved in sim-allow.txt): {0}"] = new[] { "您已確認為模擬帳戶（已儲存於 sim-allow.txt）：{0}", "シミュレーションとして確認済み（sim-allow.txt に保存）：{0}", "시뮬레이션으로 확인됨 (sim-allow.txt에 저장): {0}" };
             t["Follow tick, state, Off / Flat, Qty and connection are always shown"] = new[] { "跟單勾選、狀態、OFF／平倉、數量及連線一律顯示", "フォローのチェック、状態、Off／決済、数量、接続は常に表示", "팔로우 체크, 상태, Off/청산, 수량, 연결은 항상 표시" };
             t["Unlock all"] = new[] { "全部解鎖", "すべてロック解除", "모두 잠금 해제" };
             t["Unlock every locked follower that is flat, connected and no longer at a risk limit (one confirmation). The others stay locked with their reason in Logs. Does NOT start copying."] = new[] { "解鎖所有已平倉、已連線且未再觸及風控限額的已鎖定跟單帳戶（只需確認一次）。其餘帳戶保持鎖定，原因列於日誌。不會開始跟單。", "フラットで接続済み、かつリスク上限に達していない、ロック中のすべてのフォロワーを解除します（確認は 1 回）。その他はロックのままで、理由はログに表示されます。コピーは開始しません。", "청산 상태이고 연결되어 있으며 더 이상 리스크 한도에 도달하지 않은 잠긴 팔로워를 모두 해제합니다(확인 1회). 나머지는 잠긴 상태로 남고 이유는 로그에 표시됩니다. 복사를 시작하지 않습니다." };
@@ -1984,6 +2123,8 @@ namespace NinjaTrader.NinjaScript.AddOns.Kinfx
             t["Avg warn ticks NOT saved (used for this session only): {0}"] = new[] { "均價警告 ticks 未儲存（僅本次工作階段使用）：{0}", "平均価格の警告ティックは保存されていません（このセッションのみ使用）：{0}", "평균가 경고 틱이 저장되지 않음 (이번 세션에만 사용): {0}" };
             t["access denied"] = new[] { "拒絕存取", "アクセスが拒否されました", "액세스가 거부되었습니다" };
             t["I/O error"] = new[] { "I/O 錯誤", "I/O エラー", "I/O 오류" };
+            t["Armed explicitly: {0} follower(s)."] = new[] { "已手動啟動 {0} 個跟單帳戶。", "フォロワー {0} 口座を手動で開始しました。", "팔로워 계좌 {0}개를 수동으로 시작했습니다." };
+            t["Confirmation turned off: {0} (Unlock still requires confirmation)"] = new[] { "已關閉確認：{0}（解鎖仍需確認）", "確認をオフにしました：{0}（ロック解除には確認が必要です）", "확인 해제: {0} (잠금 해제 시 확인 필요)" };
             t["Micro Nasdaq-100"] = new[] { "微型納斯達克100", "マイクロ Nasdaq-100", "마이크로 나스닥100" };
             t["Nasdaq-100"] = new[] { "納斯達克100", "Nasdaq-100", "나스닥100" };
             t["Micro S&P 500"] = new[] { "微型標普500", "マイクロ S&P 500", "마이크로 S&P 500" };
@@ -2009,6 +2150,8 @@ namespace NinjaTrader.NinjaScript.AddOns.Kinfx
             t["Use {0}"] = new[] { "使用 {0}", "{0} を使用", "{0} 사용" };
             t["Contract roll date estimated for {0}; check NinjaTrader's Instrument Manager."] = new[] { "合約換月日期為 {0} 之估計值；請在 NinjaTrader 的 Instrument Manager 中確認。", "{0} の限月ロール日は推定値です。NinjaTrader の Instrument Manager で確認してください。", "{0}의 롤오버 날짜는 추정값입니다. NinjaTrader의 Instrument Manager에서 확인하세요." };
             t["NinjaTrader {0} is not the tested version ({1}). It may still work; report problems."] = new[] { "NinjaTrader {0} 不是已測試版本（{1}）。可能仍可運作；如有問題請回報。", "NinjaTrader {0} はテスト済みバージョン（{1}）ではありません。動作する可能性はありますが、問題があれば報告してください。", "NinjaTrader {0}은(는) 테스트된 버전({1})이 아닙니다. 작동할 수 있지만 문제가 있으면 보고해 주세요." };
+            t["Dry run: on"] = new[] { "試運行：開", "ドライラン：オン", "드라이런: 켜짐" };
+            t["Dry run: off"] = new[] { "試運行：關", "ドライラン：オフ", "드라이런: 꺼짐" };
             t["Instrument picker"] = new[] { "商品選擇器", "銘柄ピッカー", "종목 선택기" };
             t["Switch the instrument to the current front contract"] = new[] { "將商品切換至目前近月合約", "銘柄を現在の限月に切り替える", "종목을 현재 근월물로 전환" };
             t["Monitor"] = new[] { "監察", "モニター", "모니터" };
@@ -2094,8 +2237,8 @@ namespace NinjaTrader.NinjaScript.AddOns.Kinfx
             t["Lock"] = new[] { "鎖定", "ロック", "잠금" };
             t["General"] = new[] { "一般", "一般", "일반" };
             t["Session"] = new[] { "連線階段", "セッション", "세션" };
-            t["Accounts"] = new[] { "帳戶", "アカウント", "계정" };
-            t["Account"] = new[] { "帳戶", "アカウント", "계정" };
+            t["Accounts"] = new[] { "帳戶設定", "口座設定", "계좌 설정" };
+            t["Account"] = new[] { "帳戶", "口座", "계좌" };
             t["Level"] = new[] { "等級", "レベル", "레벨" };
             t["Time"] = new[] { "時間", "時刻", "시간" };
             t["Category"] = new[] { "分類", "分類", "분류" };
@@ -2110,24 +2253,194 @@ namespace NinjaTrader.NinjaScript.AddOns.Kinfx
             t["Log exported to {0} (account names masked)."] = new[] { "日誌已匯出至 {0}（帳戶名稱已遮蔽）。", "ログを {0} にエクスポートしました（口座名はマスク済み）。", "로그를 {0}에 내보냈습니다(계정명 마스킹됨)." };
             t["Log export failed: {0}"] = new[] { "日誌匯出失敗：{0}", "ログのエクスポートに失敗: {0}", "로그 내보내기 실패: {0}" };
             t["Log file write failed (daily log disabled for this session): {0}"] = new[] { "日誌檔案寫入失敗（本次工作階段停用每日日誌）：{0}", "ログファイルの書き込みに失敗（このセッションでは日次ログを無効化）: {0}", "로그 파일 쓰기 실패(이 세션의 일일 로그 비활성화): {0}" };
-#if KINFX_SIM_TEST
-            t["Dry run"] = new[] { "試運行", "ドライラン", "드라이런" };
-            t["DRY RUN: decide and log every order, cancel and flatten as \"DRY RUN would send ...\" but send NOTHING. Fixed for the whole session: change it only while stopped."] = new[] { "DRY RUN（試運行）：決定並記錄每一筆下單、取消與平倉為「DRY RUN would send ...」，但不會送出任何內容。整個連線期間固定：僅能在停止時變更。", "DRY RUN（ドライラン）：すべての注文・取消・全決済を判断し「DRY RUN would send ...」としてログに記録しますが、何も送信しません。セッション中は固定：変更は停止中のみ可能。", "DRY RUN(드라이런): 모든 주문, 취소, 청산을 판단하여 \"DRY RUN would send ...\"로 기록하지만 아무것도 전송하지 않습니다. 세션 전체 동안 고정: 중지 상태에서만 변경할 수 있습니다." };
-            t["SIM TEST: Start refused — missing leader or follower list."] = new[] { "SIM TEST：已拒絕開始 — 缺少主帳戶或跟單帳戶清單。", "SIM TEST: 開始を拒否 — リーダーまたはフォロワーの一覧がありません。", "SIM TEST: 시작 거부 — 리더 또는 팔로워 목록이 없습니다." };
-            t["SIM TEST: Start refused — every account must be Simulator / Playback. Live accounts are never accepted."] = new[] { "SIM TEST：已拒絕開始 — 所有帳戶都必須是 Simulator / Playback。絕不接受實盤帳戶。", "SIM TEST: 開始を拒否 — すべての口座が Simulator / Playback である必要があります。実口座は一切受け付けません。", "SIM TEST: 시작 거부 — 모든 계좌는 Simulator / Playback이어야 합니다. 실계좌는 절대 허용되지 않습니다." };
-            t["SIM TEST: Flatten refused — no instrument. Nothing was sent."] = new[] { "SIM TEST：已拒絕平倉 — 未指定商品。未送出任何請求。", "SIM TEST: 全決済を拒否 — 銘柄なし。何も送信されていません。", "SIM TEST: 청산 거부 — 종목 없음. 아무것도 전송되지 않았습니다." };
-            t["SIM TEST: Flatten refused — scope contains a non-Simulator/Playback or missing account. Nothing was sent."] = new[] { "SIM TEST：已拒絕平倉 — 範圍內含有非 Simulator/Playback 或不存在的帳戶。未送出任何請求。", "SIM TEST: 全決済を拒否 — 対象範囲に Simulator/Playback 以外または存在しない口座が含まれています。何も送信されていません。", "SIM TEST: 청산 거부 — 범위에 Simulator/Playback이 아니거나 없는 계좌가 포함되어 있습니다. 아무것도 전송되지 않았습니다." };
-            t["Dry run cannot be changed while a session is attached; stop flat first."] = new[] { "工作階段連線期間無法變更 Dry run（試運行）；請先於持倉歸零後停止。", "セッション接続中は Dry run（ドライラン）を変更できません；先にフラット後に停止してください。", "세션이 연결된 동안에는 Dry run(드라이런)을 변경할 수 없습니다; 먼저 청산 후 중지하십시오." };
-            t["SIM TEST: account is not Simulator / Playback at send time; call was NOT sent"] = new[] { "模擬測試：送出時帳戶並非 Simulator / Playback；該呼叫未送出", "SIM テスト：送信時に口座が Simulator / Playback ではありません；呼び出しは送信されませんでした", "SIM 테스트: 전송 시점에 계좌가 Simulator / Playback이 아닙니다; 호출이 전송되지 않았습니다" };
-            t["DRY RUN would send to {0}: {1}"] = new[] { "DRY RUN（試運行）將傳送至 {0}：{1}", "DRY RUN（ドライラン）: {0} に送信予定: {1}", "DRY RUN(드라이런) {0}(으)로 전송 예정: {1}" };
-            t["Dry run is ON: nothing will be sent."] = new[] { "試運行已開啟：不會傳送任何指令。", "ドライランはオン：何も送信されません。", "드라이런 켜짐: 아무것도 전송되지 않습니다." };
-            t["Dry run is OFF: real simulation orders WILL be sent."] = new[] { "試運行已關閉：將會傳送實際的模擬委託。", "ドライランはオフ：実際のシミュレーション注文が送信されます。", "드라이런 꺼짐: 실제 시뮬레이션 주문이 전송됩니다." };
-            t["SIM TEST BUILD · demo / prop-firm evaluation accounts"] = new[] { "SIM 測試版 · 模擬／自營交易公司考核帳戶", "SIMテストビルド · デモ／プロップファーム評価口座", "SIM 테스트 빌드 · 데모 / 프롭펌 평가 계좌" };
-            t["SIM TEST BUILD: copies between simulated accounts. An account not yet confirmed as simulated shows a risk warning first."] = new[] { "SIM 測試版：在模擬帳戶之間跟單。尚未確認為模擬的帳戶會先顯示風險警告。", "SIMテストビルド：シミュレーション口座間でコピーします。シミュレーションと未確認の口座は先にリスク警告を表示します。", "SIM 테스트 빌드: 시뮬레이션 계좌 간에 복사합니다. 시뮬레이션으로 확인되지 않은 계좌는 먼저 위험 경고를 표시합니다." };
-            t["SIM TEST BUILD: every NinjaTrader account is listed. Simulator / Playback accounts and accounts you confirmed as simulated (sim-allow.txt, filled in for you when you answer the risk warning) can Start / Flatten. ATM means order mirroring, not a follower native ATM. Orders ARE sent to those accounts."] = new[] { "SIM 測試版：列出所有 NinjaTrader 帳戶。Simulator / Playback 帳戶及您已確認為模擬的帳戶（sim-allow.txt，回答風險警告後自動填寫）可使用 Start / Flatten。ATM 指委託單鏡像，並非跟單帳戶的原生 ATM。委託單「會」發送至這些帳戶。", "SIMテストビルド：NinjaTrader の全口座を表示します。Simulator / Playback 口座と、シミュレーションと確認した口座（sim-allow.txt、リスク警告に回答すると自動記入）で Start / Flatten が可能。ATM は注文のミラーリングで、フォロワーのネイティブ ATM ではありません。これらの口座には注文が送信されます。", "SIM 테스트 빌드: 모든 NinjaTrader 계좌를 표시합니다. Simulator / Playback 계좌와 시뮬레이션으로 확인한 계좌(sim-allow.txt, 위험 경고에 답하면 자동 기록)는 Start / Flatten을 사용할 수 있습니다. ATM은 주문 미러링이며 팔로워의 네이티브 ATM이 아닙니다. 해당 계좌로 주문이 전송됩니다." };
-            t["Dry run: on"] = new[] { "試運行：開", "ドライラン：オン", "드라이런: 켜짐" };
-            t["Dry run: off"] = new[] { "試運行：關", "ドライラン：オフ", "드라이런: 꺼짐" };
-#endif
+            t["Dry Run"] = new[] { "模擬執行", "ドライラン", "모의 실행" };
+            t["Issues ({0})"] = new[] { "問題 ({0})", "問題 ({0})", "문제 ({0})" };
+            t["Issues & Reconciliation"] = new[] { "問題與核對", "問題と照合", "문제 및 대조" };
+            t["Instrument"] = new[] { "合約", "銘柄", "종목" };
+            t["Pick ▾"] = new[] { "選擇 ▾", "選択 ▾", "선택 ▾" };
+            t["Use"] = new[] { "使用", "使用", "사용" };
+            t["▶ Start Copying"] = new[] { "▶ 開始跟單", "▶ コピー開始", "▶ 복사 시작" };
+            t["⏸ Pause Entries"] = new[] { "⏸ 暫停新單", "⏸ 新規注文を一時停止", "⏸ 신규 진입 일시 정지" };
+            t["▶ Resume"] = new[] { "▶ 繼續跟單", "▶ 再開", "▶ 재개" };
+            t["■ Stop"] = new[] { "■ 停止", "■ 停止", "■ 중지" };
+            t["↻ Refresh"] = new[] { "↻ 重新整理", "↻ 更新", "↻ 새로 고침" };
+            t["Active / Selected"] = new[] { "跟單中／已選取", "稼働中 / 選択済み", "활성 / 선택" };
+            t["Paused / Locked"] = new[] { "已暫停／已鎖定", "一時停止 / ロック", "일시 정지 / 잠김" };
+            t["Unprotected Lots"] = new[] { "未受保護口數", "未保護の枚数", "보호되지 않은 계약 수" };
+            t["Follower P/L"] = new[] { "跟單帳戶損益", "フォロワー損益", "팔로워 손익" };
+            t["Search"] = new[] { "搜尋", "検索", "검색" };
+            t["Search accounts"] = new[] { "搜尋帳戶", "口座を検索", "계좌 검색" };
+            t["Search log"] = new[] { "搜尋日誌", "ログを検索", "로그 검색" };
+            t["Tick All"] = new[] { "全部勾選", "すべてオン", "모두 체크" };
+            t["Untick All"] = new[] { "全部取消勾選", "すべてオフ", "모두 해제" };
+            t["Group by Firm"] = new[] { "按公司分組", "会社別に表示", "회사별 그룹화" };
+            t["Columns ▾"] = new[] { "欄位 ▾", "列の表示 ▾", "열 선택 ▾" };
+            t["Size"] = new[] { "規模", "サイズ", "규모" };
+            t["Actions"] = new[] { "操作", "操作", "작업" };
+            t["Full Acct"] = new[] { "完整帳戶名稱", "口座名（全体）", "전체 계좌명" };
+            t["Cap"] = new[] { "上限處理", "上限処理", "한도 처리" };
+            t["P/L"] = new[] { "損益", "損益", "손익" };
+            t["TP/SL"] = new[] { "止盈損", "TP/SL", "익절/손절" };
+            t["Follow"] = new[] { "跟單", "フォロー", "팔로우" };
+            t["Connection"] = new[] { "連線", "接続", "연결" };
+            t["Pause"] = new[] { "暫停", "一時停止", "일시 정지" };
+            t["Resume"] = new[] { "繼續", "再開", "재개" };
+            t["Edit"] = new[] { "編輯", "編集", "편집" };
+            t["Fix {0}"] = new[] { "固定 {0}", "固定 {0}", "고정 {0}" };
+            t["{0} · max {1}"] = new[] { "{0} · 上限 {1}", "{0} · 最大 {1}", "{0} · 최대 {1}" };
+            t["Other"] = new[] { "其他", "その他", "기타" };
+            t["Bulk Apply"] = new[] { "批量套用", "一括適用", "일괄 적용" };
+            t["Bulk Apply..."] = new[] { "批量套用…", "一括適用…", "일괄 적용…" };
+            t["Re-follow Closed"] = new[] { "重新跟單已平倉帳戶", "決済済み口座を再開", "청산 계좌 다시 팔로우" };
+            t["Re-follow Closed ({0})"] = new[] { "重新跟單已平倉帳戶 ({0})", "決済済み口座を再開 ({0})", "청산 계좌 다시 팔로우 ({0})" };
+            t["Flatten Selected"] = new[] { "平倉所選帳戶", "選択した口座を決済", "선택 계좌 청산" };
+            t["Flatten Followers"] = new[] { "平倉跟單帳戶", "フォロワーを一括決済", "팔로워 계좌 청산" };
+            t["Flatten"] = new[] { "平倉", "決済", "청산" };
+            t["Include leader"] = new[] { "包括主帳戶", "リーダーを含める", "리더 포함" };
+            t["Flatten {0} on {1} accounts?"] = new[] { "要為以下 {1} 個帳戶平倉 {0} 嗎？", "以下の {1} 口座で {0} を決済しますか？", "아래 {1}개 계좌에서 {0} 포지션을 청산할까요?" };
+            t["{0} highlighted · {1} ticked"] = new[] { "已反白 {0} 個 · 已勾選 {1} 個", "選択行 {0} · チェック済み {1}", "선택한 행 {0}개 · 체크한 계좌 {1}개" };
+            t["Selected Account"] = new[] { "所選帳戶", "選択中の口座", "선택한 계좌" };
+            t["Selected accounts ({0})"] = new[] { "所選帳戶 ({0})", "選択中の口座 ({0})", "선택한 계좌 ({0})" };
+            t["Copy Settings"] = new[] { "跟單設定", "コピー設定", "복사 설정" };
+            t["Risk Limits"] = new[] { "風險限額", "リスク上限", "위험 한도" };
+            t["Runtime State"] = new[] { "運行狀態", "稼働状況", "실행 상태" };
+            t["Observed Baseline"] = new[] { "已記錄損益基準", "記録済みの損益基準値", "기록된 손익 기준값" };
+            t["Local High-Water"] = new[] { "本機權益峰值", "ローカルの最高純資産額", "로컬 최고 순자산" };
+            t["Lock / Reconciliation"] = new[] { "鎖定／核對", "ロック / 照合", "잠금 / 대조" };
+            t["Edit Account"] = new[] { "編輯帳戶", "口座を編集", "계좌 편집" };
+            t["Apply Preset"] = new[] { "套用範本", "プリセットを適用", "프리셋 적용" };
+            t["Reset Baseline"] = new[] { "重設基準", "基準値をリセット", "기준값 재설정" };
+            t["Reconcile / Unlock"] = new[] { "核對／解除鎖定", "照合 / ロック解除", "대조 / 잠금 해제" };
+            t["Copy Defaults"] = new[] { "跟單預設", "コピーの初期設定", "복사 기본값" };
+            t["Sizing Mode"] = new[] { "口數計算方式", "数量の指定方法", "수량 설정 방식" };
+            t["Fixed"] = new[] { "固定口數", "固定枚数", "고정 수량" };
+            t["Fixed Qty"] = new[] { "固定口數", "固定枚数", "고정 수량" };
+            t["Rounding"] = new[] { "取整方式", "端数処理", "반올림 방식" };
+            t["Floor"] = new[] { "向下取整", "切り捨て", "내림" };
+            t["Nearest"] = new[] { "四捨五入", "四捨五入", "반올림" };
+            t["Ceiling"] = new[] { "向上取整", "切り上げ", "올림" };
+            t["Max Contracts"] = new[] { "持倉口數上限", "最大枚数", "최대 계약 수" };
+            t["Cap Behavior"] = new[] { "超出上限時", "上限超過時の処理", "한도 초과 시" };
+            t["Clamp"] = new[] { "減至上限", "上限までに制限", "한도까지 축소" };
+            t["Skip"] = new[] { "略過整筆訂單", "注文全体をスキップ", "주문 전체 건너뛰기" };
+            t["Mirror TP/SL"] = new[] { "同步止盈／止損單", "利確・損切り注文を同期", "익절·손절 주문 동기화" };
+            t["Market exits still follow when Mirror TP/SL is off."] = new[] { "關閉同步止盈／止損單後，仍會同步市價平倉指令。", "利確・損切りの同期をオフにしても、成行決済はコピーされます。", "익절·손절 동기화를 꺼도 시장가 청산 주문은 복사됩니다." };
+            t["Auto Re-follow"] = new[] { "自動重新跟單", "自動再フォロー", "자동 재팔로우" };
+            t["Leader 1 / 2 / 5 → Follower {0}"] = new[] { "主帳戶 1 / 2 / 5 → 跟單帳戶 {0}", "リーダー 1 / 2 / 5 → フォロワー {0}", "리더 1 / 2 / 5 → 팔로워 {0}" };
+            t["Save Defaults"] = new[] { "儲存預設值", "初期設定を保存", "기본값 저장" };
+            t["Apply Defaults to Selected Followers"] = new[] { "將預設值套用至所選跟單帳戶", "選択中のフォロワーに初期設定を適用", "선택한 팔로워에 기본값 적용" };
+            t["Risk & Presets"] = new[] { "風控與範本", "リスクとプリセット", "위험 및 프리셋" };
+            t["Firm"] = new[] { "公司", "会社", "회사" };
+            t["Plan"] = new[] { "方案", "プラン", "플랜" };
+            t["Data {0} · Verify current firm rules. The evaluation target is not a daily target."] = new[] { "資料日期 {0}。請核對公司最新規則。考核目標並非每日目標。", "データ基準日 {0}。各社の最新規則をご確認ください。評価目標は日次目標とは異なります。", "자료 기준일 {0}. 회사의 최신 규정을 확인하세요. 평가 목표와 일일 목표는 다릅니다." };
+            t["Target {0} · Drawdown {1} · DLL {2} · Mini cap {3}"] = new[] { "考核目標 {0} · 回撤 {1} · 每日虧損上限 {2} · 迷你合約上限 {3}", "評価目標 {0} · ドローダウン {1} · 日次損失上限 {2} · ミニ上限 {3}", "평가 목표 {0} · 낙폭 {1} · 일일 손실 한도 {2} · 미니 한도 {3}" };
+            t["Max {0} → {1} · DLL {2} → {3} · Distance {4} · Consistency {5}% · Local trail off"] = new[] { "口數上限 {0} → {1} · 每日虧損上限 {2} → {3} · 距離 {4} · 一致性 {5}% · 關閉本機追蹤", "最大枚数 {0} → {1} · 日次損失上限 {2} → {3} · 幅 {4} · 一貫性 {5}% · ローカルトレールはオフ", "최대 수량 {0} → {1} · 일일 손실 한도 {2} → {3} · 간격 {4} · 일관성 {5}% · 로컬 추적 꺼짐" };
+            t["Apply optional soft DLL"] = new[] { "套用可選的每日虧損軟上限", "任意の日次損失ソフト上限を適用", "선택 사항인 일일 손실 소프트 한도 적용" };
+            t["Apply to Selected Accounts"] = new[] { "套用至所選帳戶", "選択中の口座に適用", "선택한 계좌에 적용" };
+            t["Save All Settings"] = new[] { "儲存全部設定", "すべての設定を保存", "모든 설정 저장" };
+            t["Session & Trading Day"] = new[] { "交易日與確認", "セッションと取引日", "세션 및 거래일" };
+            t["Confirm before Start"] = new[] { "開始跟單前確認", "開始前に確認", "시작 전 확인" };
+            t["Confirm before Resume"] = new[] { "繼續跟單前確認", "再開前に確認", "재개 전 확인" };
+            t["Confirm before Flat (row)"] = new[] { "單一帳戶平倉前確認", "個別決済の前に確認", "개별 계좌 청산 전 확인" };
+            t["Confirm before Flatten Scope"] = new[] { "批量平倉前確認", "一括決済の前に確認", "일괄 청산 전 확인" };
+            t["Windows Timezone ID"] = new[] { "Windows 時區識別碼", "Windows タイムゾーン ID", "Windows 표준 시간대 ID" };
+            t["Reset Hour (0–23)"] = new[] { "日界時間（0–23 時）", "日付切替時刻（0～23 時）", "거래일 변경 시각(0~23시)" };
+            t["Boundary Action"] = new[] { "交易日切換時", "取引日切替時の動作", "거래일 변경 시 동작" };
+            t["Notify only"] = new[] { "僅發出通知", "通知のみ", "알림만" };
+            t["Save Day Settings"] = new[] { "儲存交易日設定", "取引日設定を保存", "거래일 설정 저장" };
+            t["Reset Baselines (when flat)"] = new[] { "重設基準（須已平倉）", "基準値をリセット（建玉なしの場合）", "기준값 재설정(포지션이 없을 때)" };
+            t["Reset observed P/L baselines on {0}? Locks and high-water marks remain."] = new[] { "要重設 {0} 的損益基準嗎？鎖定及權益峰值會保留。", "{0} の損益基準値をリセットしますか？ロックと最高純資産額は維持されます。", "{0}의 손익 기준값을 재설정할까요? 잠금 및 최고 순자산은 유지됩니다." };
+            t["Alerts & Display"] = new[] { "提醒與顯示", "通知と表示", "알림 및 표시" };
+            t["Play sound alerts"] = new[] { "播放提示音", "通知音を鳴らす", "알림음 재생" };
+            t["Enable Email Alerts"] = new[] { "啟用電郵提醒", "メール通知を有効にする", "이메일 알림 사용" };
+            t["Cooldown seconds"] = new[] { "冷卻時間（秒）", "通知間隔（秒）", "알림 대기 시간(초)" };
+            t["Send Test"] = new[] { "發送測試電郵", "テスト送信", "테스트 발송" };
+            t["Set up the default email service in NinjaTrader → Tools → Options → General → Share services."] = new[] { "請在 NinjaTrader → Tools → Options → General → Share services 設定預設電郵服務。", "NinjaTrader → Tools → Options → General → Share services で既定のメールサービスを設定してください。", "NinjaTrader → Tools → Options → General → Share services에서 기본 이메일 서비스를 설정하세요." };
+            t["Display"] = new[] { "顯示", "表示", "표시" };
+            t["Drift warning ticks"] = new[] { "偏差警示跳數", "乖離警告のティック数", "괴리 경고 틱 수" };
+            t["Show currency symbol"] = new[] { "顯示貨幣符號", "通貨記号を表示", "통화 기호 표시" };
+            t["Reset Columns to Default"] = new[] { "還原預設欄位", "列を初期設定に戻す", "열 기본값 복원" };
+            t["Settings folder"] = new[] { "設定資料夾", "設定フォルダー", "설정 폴더" };
+            t["Copy Selected"] = new[] { "複製所選內容", "選択内容をコピー", "선택 항목 복사" };
+            t["Export (Masked)"] = new[] { "匯出（已遮蔽）", "マスクして出力", "내보내기(마스킹)" };
+            t["Clear Log"] = new[] { "清除日誌", "ログを消去", "로그 지우기" };
+            t["View Logs"] = new[] { "查看日誌", "ログを表示", "로그 보기" };
+            t["No issues"] = new[] { "沒有待處理問題", "問題はありません", "문제 없음" };
+            t["Unlock"] = new[] { "解除鎖定", "ロック解除", "잠금 해제" };
+            t["Unlock All Eligible"] = new[] { "解除所有符合條件的鎖定", "条件を満たす口座をすべて解除", "조건을 충족한 모든 계좌 잠금 해제" };
+            t["Daily Target"] = new[] { "每日盈利目標", "日次利益目標", "일일 수익 목표" };
+            t["Daily Loss"] = new[] { "每日虧損上限", "日次損失上限", "일일 손실 한도" };
+            t["Flat on Limit"] = new[] { "達限時平倉", "上限到達時に決済", "한도 도달 시 청산" };
+            t["Equity Floor"] = new[] { "權益下限", "純資産の下限", "순자산 하한" };
+            t["Local Trailing DD · distance"] = new[] { "本機追蹤回撤距離", "ローカルトレールの下落幅", "로컬 추적 낙폭 간격" };
+            t["Consistency (%)"] = new[] { "一致性（%）", "一貫性（%）", "일관성(%)" };
+            t["Best Day"] = new[] { "最佳單日盈利", "最大日次利益", "최고 일일 수익" };
+            t["Total Profit"] = new[] { "累計盈利", "累計利益", "누적 수익" };
+            t["Amounts use the account currency. Consistency is advisory."] = new[] { "金額以帳戶貨幣計算。一致性僅供參考。", "金額は口座通貨で表示されます。一貫性は参考値です。", "금액은 계좌 통화 기준입니다. 일관성은 참고용입니다." };
+            t["Save Changes"] = new[] { "儲存變更", "変更を保存", "변경 사항 저장" };
+            t["Copy from Leader"] = new[] { "從主帳戶複製", "リーダーからコピー", "리더에서 복사" };
+            t["{0} accounts will change · 0 identities or risk histories overwritten"] = new[] { "將變更 {0} 個帳戶 · 不會覆寫任何帳戶識別資料或風險記錄", "{0} 口座を変更 · 口座情報とリスク履歴の上書きは 0 件", "계좌 {0}개 변경 · 계좌 식별 정보 및 위험 이력 덮어쓰기 0건" };
+            t["Apply Changes"] = new[] { "套用變更", "変更を適用", "변경 사항 적용" };
+            t["Apply changes to {0} accounts?"] = new[] { "要將變更套用至 {0} 個帳戶嗎？", "{0} 口座に変更を適用しますか？", "계좌 {0}개에 변경 사항을 적용할까요?" };
+            t["Check quantities and limits. Use a decimal point."] = new[] { "請檢查口數及限額。小數請使用小數點。", "枚数と上限を確認し、小数点にはピリオドを使ってください。", "수량과 한도를 확인하세요. 소수점은 마침표로 입력하세요." };
+            t["Check account values, day, drift and alert settings."] = new[] { "請檢查帳戶數值、交易日、偏差及提醒設定。", "口座の数値、取引日、乖離、通知の設定を確認してください。", "계좌 값, 거래일, 괴리 및 알림 설정을 확인하세요." };
+            t["Reconcile"] = new[] { "核對", "照合", "대조" };
+            t["Request ID"] = new[] { "請求識別碼", "リクエスト ID", "요청 ID" };
+            t["Provider Position"] = new[] { "供應商持倉", "接続先の建玉", "공급자 포지션" };
+            t["Copier Owned Qty"] = new[] { "跟單程式管理口數", "コピー管理枚数", "복사기 관리 수량" };
+            t["Working Orders"] = new[] { "有效掛單", "有効注文", "미체결 주문" };
+            t["In-Flight Provider Calls"] = new[] { "處理中的供應商請求", "処理中の接続先呼び出し", "처리 중인 공급자 호출" };
+            t["Pending Callbacks"] = new[] { "待處理回報", "未処理のコールバック", "대기 중인 콜백" };
+            t["Reason"] = new[] { "原因", "理由", "사유" };
+            t["Confirm Verified Flat"] = new[] { "確認已核實平倉", "建玉なしを確認", "포지션 없음 확인" };
+            t["Abandon Flatten"] = new[] { "放棄平倉請求", "決済要求を放棄", "청산 요청 포기" };
+            t["Check the provider first. Abandoning a request does not cancel orders or flatten positions."] = new[] { "請先向供應商核實。放棄請求不會撤單或平倉。", "先に接続先で確認してください。要求を放棄しても注文の取消や決済は行われません。", "먼저 공급자 측에서 확인하세요. 요청을 포기해도 주문 취소나 포지션 청산이 실행되지 않습니다." };
+            t["Pending"] = new[] { "待處理", "保留中", "대기 중" };
+            t["Requested"] = new[] { "已提出請求", "要求済み", "요청됨" };
+            t["Dispatching"] = new[] { "傳送中", "送信中", "전송 중" };
+            t["AwaitingEvidence"] = new[] { "等待核實", "確認待ち", "확인 대기 중" };
+            t["ConfirmedFlat"] = new[] { "已核實平倉", "決済確認済み", "청산 확인됨" };
+            t["AcceptanceUnknown"] = new[] { "受理狀態不明", "受付状況不明", "접수 여부 불명" };
+            t["ManualReconciliation"] = new[] { "須人工核對", "手動照合が必要", "수동 대조 필요" };
+            t["Confirm"] = new[] { "確認", "確認", "확인" };
+            t["Close"] = new[] { "關閉", "閉じる", "닫기" };
+            t["Flatten acceptance unknown"] = new[] { "平倉請求受理狀態不明", "決済要求の受付状況不明", "청산 요청 접수 여부 불명" };
+            t["Divergence"] = new[] { "持倉偏差", "建玉の乖離", "포지션 괴리" };
+            t["Settings saved."] = new[] { "已儲存設定。", "設定を保存しました。", "설정을 저장했습니다." };
+            t["Ratio rounds to 0 lots"] = new[] { "比例取整後為零口", "端数処理後の数量は 0 枚です", "비율 적용 후 수량이 0으로 반올림됩니다" };
+            t["Over cap, entire entry skipped"] = new[] { "超出上限，略過整筆進場單", "上限超過のため新規注文をスキップ", "한도 초과로 신규 주문 전체를 건너뜁니다" };
+            t["Clamped to remaining capacity of {0}"] = new[] { "已減至剩餘額度 {0} 口", "残りの上限 {0} 枚に調整", "남은 한도 {0}계약으로 축소" };
+            t["No remaining capacity"] = new[] { "沒有剩餘額度", "残り枠なし", "남은 한도 없음" };
+            t["Divergence must lock and notify"] = new[] { "持倉偏差時必須鎖定並通知。", "乖離時にはロックと通知が必要です。", "괴리 발생 시 잠금 및 알림이 필요합니다." };
+            t["Start copying to exactly {0} follower account(s) on {1}?\n\n{2}\n\nLocal copier guards only. No adoption; all selected accounts must be flat / no working instrument orders."] = new[] { "要為以下 {0} 個帳戶開始跟單 {1} 嗎？\n\n{2}\n\n風控僅在本機執行。所有所選帳戶均須已平倉，且該合約沒有有效掛單。", "{1} を次の {0} 口座にコピーしますか？\n\n{2}\n\nリスク管理はローカルで動作します。選択した全口座で、この銘柄の建玉と有効注文がないことを確認してください。", "다음 {0}개 계좌에서 {1} 복사를 시작할까요?\n\n{2}\n\n위험 관리는 로컬에서만 작동합니다. 선택한 모든 계좌에 이 종목의 포지션과 미체결 주문이 없어야 합니다." };
+            t["Settings NOT saved: correct invalid per-account values first."] = new[] { "設定未儲存，請先更正無效的帳戶設定。", "設定を保存できません。口座の入力値を修正してください。", "설정을 저장하지 못했습니다. 계좌 입력값을 수정하세요." };
+            t["Choose a leader."] = new[] { "請選擇主帳戶。", "リーダーを選択してください。", "리더 계좌를 선택하세요." };
+            t["Correct invalid settings before refreshing accounts."] = new[] { "請先更正設定，再重新整理帳戶。", "設定を修正してから口座を更新してください。", "설정을 수정한 후 계좌를 새로 고치세요." };
+            t["Resolve the active session or pending flatten first."] = new[] { "請先處理目前的交易時段或待確認的平倉請求。", "現在のセッションまたは決済要求を先に処理してください。", "현재 세션이나 대기 중인 청산 요청을 먼저 처리하세요." };
+            t["Flatten refused: refresh changed or ambiguous accounts."] = new[] { "拒絕平倉。帳戶已變更或名稱重複，請重新整理。", "口座が変更されたか重複しています。更新してから決済してください。", "계좌가 변경되었거나 중복되어 청산할 수 없습니다. 새로 고치세요." };
+            t["Start refused: refresh changed or ambiguous accounts."] = new[] { "無法開始。帳戶已變更或名稱重複，請重新整理。", "口座が変更されたか重複しています。更新してから開始してください。", "계좌가 변경되었거나 중복되어 시작할 수 없습니다. 새로 고치세요." };
+            t["Start refused: risk lock changed during confirmation."] = new[] { "確認期間風控鎖定狀態有變，無法開始。", "確認中にリスクロックが変わったため開始できません。", "확인 중 위험 잠금 상태가 바뀌어 시작할 수 없습니다." };
+            t["Select follower accounts to flatten."] = new[] { "請選擇要平倉的跟單帳戶。", "決済するフォロワー口座を選択してください。", "청산할 팔로워 계좌를 선택하세요." };
+            t["Flatten the leader separately in NinjaTrader."] = new[] { "請在 NinjaTrader 另行平倉主帳戶。", "リーダーは NinjaTrader で個別に決済してください。", "리더 계좌는 NinjaTrader에서 별도로 청산하세요." };
+            t["Unprotected lots: {0}"] = new[] { "未受保護口數：{0}", "未保護の枚数：{0}", "보호되지 않은 계약 수 {0}" };
+            t["PERSISTENCE ERROR — settings not saved: {0}"] = new[] { "儲存失敗，設定未儲存：{0}", "永続化エラー。設定を保存できませんでした。{0}", "저장 오류로 설정이 저장되지 않았습니다. {0}" };
+            t["Unreadable settings. Start blocked to preserve the original file."] = new[] { "無法讀取設定。為保留原始檔案，已阻止開始跟單。", "設定を読み取れません。元のファイルを保護するため開始できません。", "설정을 읽을 수 없습니다. 원본 파일을 보호하기 위해 시작을 차단했습니다." };
+            t["Resolve session and pending flatten before unlocking."] = new[] { "解除鎖定前，請先處理目前的交易時段及待確認的平倉請求。", "ロック解除前にセッションと保留中の決済を解決してください。", "세션과 대기 중인 청산 요청을 처리한 후 잠금을 해제하세요." };
+            t["Resolve active session or flatten first"] = new[] { "請先處理目前的交易時段或平倉請求", "セッションまたは決済を先に処理してください", "활성 세션 또는 청산 요청을 먼저 처리하세요" };
+            t["Reconciliation pending"] = new[] { "等待核對", "照合待ち", "대조 대기 중" };
+            t["Cut"] = new[] { "剪下", "切り取り", "잘라내기" };
+            t["Copy text"] = new[] { "複製", "コピー", "복사" };
+            t["Paste"] = new[] { "貼上", "貼り付け", "붙여넣기" };
+            t["Select All"] = new[] { "全選", "すべて選択", "모두 선택" };
+            t["Optional"] = new[] { "可選", "任意", "선택 사항" };
+            t["Combine Standard"] = new[] { "Combine 標準", "Combine 標準", "Combine 표준" };
+            t["Start refused: pending flatten or account connection changed."] = new[] { "平倉請求仍待確認或帳戶連線有變，無法開始。", "決済要求が保留中、または口座の接続が変わったため開始できません。", "청산 요청이 대기 중이거나 계좌 연결이 변경되어 시작할 수 없습니다." };
+            t["Start refused: select a connected leader, instrument and followers."] = new[] { "無法開始。請選擇已連線的主帳戶、合約及跟單帳戶。", "接続済みのリーダーとフォロワー、および銘柄を選択してください。", "연결된 리더, 종목과 팔로워 계좌를 선택하세요." };
+            t["Flatten refused: no accounts or instrument."] = new[] { "請選擇要平倉的帳戶及合約。", "決済する口座と銘柄を選択してください。", "청산할 계좌와 종목을 선택하세요." };
+            t["Flatten refused: invalid, duplicate or disconnected account."] = new[] { "帳戶無效、重複或已斷線，無法平倉。", "口座が無効、重複、または未接続のため決済できません。", "계좌가 유효하지 않거나 중복 또는 연결 해제되어 청산할 수 없습니다." };
+            t["Flatten refused: session mode, leader or instrument mismatch."] = new[] { "執行模式、主帳戶或合約不符，無法平倉。", "実行モード、リーダー、銘柄が一致しないため決済できません。", "실행 모드, 리더 또는 종목이 일치하지 않아 청산할 수 없습니다." };
+            t["{0}: verified flat refused — evidence not settled"] = new[] { "{0}：待處理的回報尚未完成，無法確認平倉。", "{0}：未確定の情報があるため決済を確認できません。", "{0} 확인 정보가 확정되지 않아 청산을 확인할 수 없습니다." };
+            t["{0}: flatten abandonment refused — working orders remain"] = new[] { "{0}：尚有有效掛單，無法放棄平倉請求。", "{0}：有効注文が残っているため決済要求を放棄できません。", "{0} 미체결 주문이 남아 있어 청산 요청을 포기할 수 없습니다." };
             return t;
         }
         sealed class Pat { public string Key; public System.Text.RegularExpressions.Regex Regex; public int Holes; }
@@ -2161,8 +2474,104 @@ namespace NinjaTrader.NinjaScript.AddOns.Kinfx
     }
 // END LANG TABLE
 // END KINFX PURE
+    internal enum SessionState { Stopped, Copying, Paused, Error }
+    internal enum FlattenState { Requested, Dispatching, AwaitingEvidence, ConfirmedFlat, AcceptanceUnknown, ManualReconciliation }
+    internal enum CommandState { None, Queued, Sent, Acknowledged, AcceptanceUnknown, Rejected }
+    internal sealed class DesiredOrderSpec
+    {
+        public readonly int Quantity;
+        public readonly double LimitPrice, StopPrice;
+        public DesiredOrderSpec(int quantity,double limit,double stop){Quantity=quantity;LimitPrice=limit;StopPrice=stop;}
+        public bool Matches(int quantity,double limit,double stop)
+        {return Quantity==quantity&&Math.Abs(LimitPrice-limit)<1e-9&&Math.Abs(StopPrice-stop)<1e-9;}
+    }
+    internal sealed class ReconciliationItem
+    {
+        public string RequestId, AccountKey, InstrumentKey, Reason;
+        public int SessionGeneration, Position, Owned, WorkingOrders, ProviderCalls;
+        public long PendingCallbacks;
+        public ExecutionMode ExecutionMode;
+        public DateTime RequestedUtc, LastEvidenceUtc;
+        public FlattenState State;
+        public bool Connected;
+        public ReconciliationItem Copy(){return (ReconciliationItem)MemberwiseClone();}
+    }
+    internal sealed class SessionSnapshot
+    {
+        public SessionState State;
+        public int Generation, Active, Paused, Locked, Unprotected;
+        public bool Attached, CanResume, DryRun;
+        public double FollowerPnl;
+        public AccountTelemetry[] Followers=new AccountTelemetry[0];
+        public ReconciliationItem LastFlatten;
+        public ReconciliationItem[] Reconciliation=new ReconciliationItem[0];
+        public string[] Issues=new string[0];
+    }
+    // Only the engine worker mutates requests. SessionOwnership arbitrates across windows.
+    internal sealed class FlattenCoordinator
+    {
+        internal sealed class Request
+        {
+            public Account Target;
+            public object Connection;
+            public Instrument Instrument;
+            public EngineAccount Follower;
+            public SerialWorker Dispatcher;
+            public EventHandler<OrderEventArgs> Observer;
+            public bool DispatchComplete;
+            public long LastCallbackTicks;
+            public readonly ReconciliationItem Item=new ReconciliationItem();
+        }
+        readonly Dictionary<string,Request> pending=new Dictionary<string,Request>(StringComparer.Ordinal);
+        public IEnumerable<Request> Pending {get{return pending.Values;}}
+        public Request Find(string key){Request r;return pending.TryGetValue(key,out r)?r:null;}
+        public Request Begin(Account target,Instrument inst,EngineAccount follower,int generation,ExecutionMode mode)
+        {
+            var r=new Request{Target=target,Connection=target.Connection,Instrument=inst,Follower=follower};
+            var item=r.Item;
+            item.RequestId=Guid.NewGuid().ToString("N");item.AccountKey=target.Name;item.InstrumentKey=inst.FullName;
+            item.SessionGeneration=generation;item.ExecutionMode=mode;item.RequestedUtc=item.LastEvidenceUtc=DateTime.UtcNow;
+            item.State=FlattenState.Requested;item.Reason="Awaiting provider evidence";
+            pending.Add(target.Name,r);
+            return r;
+        }
+        public void End(Request r){pending.Remove(r.Item.AccountKey);}
+    }
+    // Pin intent before applying the first cumulative fill. Never consult a follower to classify the leader.
+    internal sealed class LeaderOrderLedger
+    {
+        sealed class Intent {public bool Exit, Terminal;public int Filled, Side;}
+        readonly Dictionary<string,Intent> orders=new Dictionary<string,Intent>();
+        long net;
+        // A follower OCO may retire before its leader reports the fill. The leader
+        // ledger still sees that execution even when the retired copy ignores updates.
+        public int Filled(string id){return orders[id].Filled;}
+        public bool Observe(OrderSnapshot s)
+        {
+            Intent order;
+            if(!orders.TryGetValue(s.Id,out order))
+            {
+                int side=s.Action==OrderAction.Buy||s.Action==OrderAction.BuyToCover?1:-1;
+                // A submitted opposite entry may have filled ahead of its execution callback.
+                bool opposite=net!=0?Math.Sign(net)!=side:s.LeaderPosition!=0?Math.Sign(s.LeaderPosition)!=side:
+                    orders.Values.Any(x=>!x.Exit&&!x.Terminal&&x.Side!=side);
+                bool exit=s.Action==OrderAction.BuyToCover||
+                    (s.Action!=OrderAction.SellShort&&(opposite||s.Action==OrderAction.Sell&&!string.IsNullOrEmpty(s.Oco)));
+                order=new Intent{Exit=exit,Side=side};
+                orders.Add(s.Id,order);
+            }
+            s.ExitResolved=order.Exit;
+            if(order.Terminal&&!Order.IsTerminalState(s.State))return false;
+            if(s.Filled>order.Filled){net+=(long)order.Side*(s.Filled-order.Filled);order.Filled=s.Filled;}
+            order.Terminal|=Order.IsTerminalState(s.State);
+            return true;
+        }
+    }
     internal sealed class AccountTelemetry
     {
+        public long TradeCycleId;
+        public int Owned, Unprotected;
+        public bool Flattening,DryRun;
         public string Name, Currency, Connection, State, Reason;
         public double Baseline;
         public double Pnl, Equity, Realized, Unrealized, Sod, HighWater;
@@ -2177,7 +2586,12 @@ namespace NinjaTrader.NinjaScript.AddOns.Kinfx
         public Account Account;
         public RiskSettings Settings;
         public RiskLatch Latch;
-        public bool Paused, Flattening;
+        public volatile bool Paused, Flattening, ManualOff;
+        public int PauseGeneration;
+        public long TradeCycleId=1;
+        public AccountTelemetry Latest;
+        public object Connection;
+        public string AccountKey;
         public volatile bool Following=true;
         public int FollowGeneration, ProcessedFollowGeneration;
         public bool DisablePending, ExitCompleted, Cancelling, EvidenceUnresolved, LateEntryCoverageWarning;
@@ -2205,13 +2619,11 @@ namespace NinjaTrader.NinjaScript.AddOns.Kinfx
         public void AddHistory(Order o){PreSessionTerminal.Add(o);if(!string.IsNullOrEmpty(o.OrderId)&&Order.IsTerminalState(o.OrderState))PreSessionTerminalIds[o.OrderId]=new KeyValuePair<OrderState,int>(o.OrderState,o.Filled);}
         // Copier orders left in Initialized before Start (never sent). Exempt from the unknown-order lock ONLY while they stay Initialized and unfilled.
         public readonly HashSet<Order> PreSessionGhost=new HashSet<Order>();
-        public int DryRunRetired; // dry-run Submits retired as never-sent ghosts; compiled in both builds, only ever non-zero in the SIM TEST build
         public bool LimitFlattenSent; // FlatOnLimit already used this session. Backstop: the "!was" edge already fires it once, as no in-session unlock exists (mutant l4 shows the flag alone is redundant today).
         // When the last follower fill evidence arrived. NinjaTrader raises the order Filled callback ~10 ms BEFORE the PositionUpdate, so for a moment the ledger and Position disagree.
         public DateTime LastFillUtc=DateTime.MinValue;
-        // Per-account Flat (user pressed Flat): when the request was queued, when the provider call RETURNED (not threw), and the last follower order event.
         // FlatOffset credits the ledger once the provider proves the account flat: the close order is not a copier link, so without it owned exposure never returns to 0.
-        public DateTime FlattenRequestedUtc=DateTime.MinValue, FlattenAcceptedUtc=DateTime.MinValue, LastOrderEventUtc=DateTime.MinValue;
+        public DateTime LastOrderEventUtc=DateTime.MinValue;
         public int FlatOffset;
         // Set when a leader exit was dropped as "nothing to close". A fill of an entry that arrives LATER means the account now holds lots that no copied exit covers.
         public bool ExitDroppedNothingToClose;
@@ -2219,6 +2631,9 @@ namespace NinjaTrader.NinjaScript.AddOns.Kinfx
         public int ExitDroppedAtSequence;
         public double HighWater;
         public readonly Dictionary<string,ExitGroup> ExitGroups=new Dictionary<string,ExitGroup>();
+        // Per-cycle preview ledger. Reuse the orderless links keyed by leader id,
+        // never populate a follower Order or record synthetic execution evidence.
+        public readonly List<CopyLink> DryRunLinks=new List<CopyLink>();
         public long CapturedCallbacks, AppliedCallbacks;
     }
     internal sealed class OrderSnapshot
@@ -2226,7 +2641,7 @@ namespace NinjaTrader.NinjaScript.AddOns.Kinfx
         public Order Source;
         public Account Origin;
         public string InstrumentName;
-        public int Session, Execution;
+        public int Session, Execution, Filled, LeaderPosition;
         public string Id, Oco, Name;
         public OrderState State;
         public OrderAction Action;
@@ -2237,7 +2652,7 @@ namespace NinjaTrader.NinjaScript.AddOns.Kinfx
         public int Quantity;
         public double Limit, Stop;
         // NinjaTrader's Order Ticket / Chart Trader send Sell to OPEN a short and Buy to COVER one, so the action alone cannot say entry vs exit.
-        // ExitResolved is set once per leader order (first sight) by CopierEngine.ClassifyLeaderOrder; until then the legacy rule applies.
+        // LeaderOrderLedger pins intent at first observation.
         public bool? ExitResolved;
         public bool Exit { get { return ExitResolved.HasValue ? ExitResolved.Value : (Action==OrderAction.Sell || Action==OrderAction.BuyToCover); } }
     }
@@ -2257,6 +2672,10 @@ namespace NinjaTrader.NinjaScript.AddOns.Kinfx
         public bool ProviderIdPreSubmit;
         public int Desired, ObservedFilled, RequestedQuantity, ReservedQuantity;
         public int EntrySequence;
+        public long TradeCycleId;
+        public volatile CommandState CancelState;
+        public volatile bool SubmitVetoed;
+        public DesiredOrderSpec DesiredSpec, SubmittedSpec;
         public ExitGroup Group;
         public OrderAction SubmittedAction;
         public OrderState ObservedState;
@@ -2286,10 +2705,11 @@ namespace NinjaTrader.NinjaScript.AddOns.Kinfx
     {
         public readonly string Id;
         public readonly int Session;
+        public long TradeCycleId;
         public readonly List<EntryLotClaim> Claims=new List<EntryLotClaim>();
         public readonly List<CopyLink> Members=new List<CopyLink>();
         public decimal Demand;
-        public int Quota, PlannedQuota, Revision, PendingRetirements;
+        public int LeaderDemand, Quota, PlannedQuota, Revision, PendingRetirements;
         public bool Completed, Frozen, FlatRetired;
         public ExitGroup(string id,int session){Id=id;Session=session;}
     }
@@ -2351,7 +2771,37 @@ namespace NinjaTrader.NinjaScript.AddOns.Kinfx
         readonly Action<string,string> durableLock;
         Account[] sessionAccounts=new Account[0];
         readonly Dictionary<string,List<CopyLink>> links=new Dictionary<string,List<CopyLink>>();
-        readonly OcoMap oco=new OcoMap();
+        OcoMap oco=new OcoMap();
+        LeaderOrderLedger leaderLedger=new LeaderOrderLedger();
+        readonly FlattenCoordinator flatten=new FlattenCoordinator();
+        ReconciliationItem lastFlatten;
+        volatile SessionSnapshot snapshot=new SessionSnapshot();
+        public SessionSnapshot Snapshot {get{return snapshot;}}
+        public Action<CopierEvent> EventSink;
+        object leaderConnection;
+        string leaderKey;
+        void Emit(string code,string level,string category,string account,string message,string requestId=null)
+        {
+            var sink=EventSink;
+            if(sink==null){log(message);return;}
+            sink(new CopierEvent{EventCode=code,Severity=level,Category=category,AccountKey=account,
+                Instrument=instrument==null?"":instrument.FullName,RequestId=requestId,Message=message});
+        }
+        void UpdateSnapshot()
+        {
+            var rows=followers.Where(f=>f.Latest!=null).Select(f=>f.Latest).ToArray();
+            var issues=rows.Where(t=>t.Locked||!string.IsNullOrEmpty(t.Reason)||t.Unprotected>0)
+                .Select(t=>t.Name+": "+(string.IsNullOrEmpty(t.Reason)?"Unprotected lots: "+t.Unprotected:t.Reason)).ToList();
+            var pending=flatten.Pending.Select(r=>r.Item.Copy()).ToArray();
+            issues.AddRange(pending.Select(i=>i.AccountKey+": "+i.Reason));
+            bool fault=pending.Any(i=>i.State==FlattenState.AcceptanceUnknown||i.State==FlattenState.ManualReconciliation);
+            snapshot=new SessionSnapshot{Generation=SessionGeneration,Attached=attached,CanResume=CanResume,DryRun=attached&&DryRun,
+                State=fault?SessionState.Error:!attached?SessionState.Stopped:entries?SessionState.Copying:pauseOnly?SessionState.Paused:SessionState.Error,
+                Followers=rows,Reconciliation=pending,LastFlatten=lastFlatten==null?null:lastFlatten.Copy(),Issues=issues.ToArray(),FollowerPnl=rows.Sum(t=>t.Pnl),
+                Active=rows.Count(t=>entries&&t.Following&&!t.Paused&&!t.Locked&&!t.Flattening),
+                Locked=rows.Count(t=>t.Locked),Paused=rows.Count(t=>!t.Locked&&t.Following&&(t.Paused||pauseOnly)),
+                Unprotected=rows.Count(t=>t.Unprotected>0)};
+        }
         readonly Dictionary<Order,string> identities=new Dictionary<Order,string>();
         readonly Dictionary<Account,Dictionary<string,string>> providerIdentities=new Dictionary<Account,Dictionary<string,string>>();
         readonly Dictionary<Order,string> wrapperProviderIds=new Dictionary<Order,string>();
@@ -2363,11 +2813,10 @@ namespace NinjaTrader.NinjaScript.AddOns.Kinfx
         volatile EngineAccount[] followerView=new EngineAccount[0];
         readonly HashSet<string> tombstones=new HashSet<string>();
         readonly HashSet<EngineAccount> persistenceFailed=new HashSet<EngineAccount>();
-        readonly Dictionary<EngineAccount,string> flattenConfirmations=new Dictionary<EngineAccount,string>();
         EventHandler<OrderEventArgs> leaderHandler, followerHandler;
         Account leader;
         Instrument instrument;
-        volatile bool entries, attached, disposed, suppressNew, ledgerUnresolved;
+        volatile bool entries, attached, disposed, ledgerUnresolved;
         // True only while entries are off because of GuardedPause (user button or trading-day boundary). Every other way entries go off
         // (engine error, leader disconnect, invalid / ambiguous leader order, history bound, persistence failure, flatten) clears it, so
         // ResumeEntries can never undo a safety block; those still need Stop flat + Start.
@@ -2383,105 +2832,18 @@ namespace NinjaTrader.NinjaScript.AddOns.Kinfx
         bool mirrorAtm=true;
         const string LateEntryReason="Late uncovered entry fill after exit completion — manual recovery required; coverage not established";
         public bool Attached { get { return attached; } }
-#if KINFX_SIM_TEST
-        // DRY RUN (SIM TEST build only): every provider call is decided and logged as "DRY RUN would ..." but never sent. Fixed for the whole session.
-        volatile bool dryRun;
-        public bool DryRun
-        {
-            get { return dryRun; }
-            set { if(attached)throw new InvalidOperationException("Dry run cannot be changed while a session is attached; stop flat first."); dryRun=value; }
-        }
-#endif
+        volatile ExecutionMode executionMode=ExecutionMode.Standard;
+        public bool DryRun {get{return executionMode.DryRun;}}
+        public ExecutionMode Mode {get{return executionMode;}}
         public bool EntriesArmed { get { return entries; } }
         public int SessionGeneration {get{return Volatile.Read(ref sessionGeneration);}}
         public CopierEngine(Action<string> logger,Action<AccountTelemetry> onTelemetry,Action<bool,string> onState,Action<string,string> persistLatch)
         {
             log=logger; telemetry=onTelemetry; stateChanged=onState;durableLock=persistLatch;
-            worker=new SerialWorker(ex=>{ entries=false;pauseOnly=false; log("ENGINE ERROR: "+ex.Message+" — entries blocked; coverage unverified, manual recovery required"); stateChanged(attached,"Error — guarded pause; verify exposure manually"); });
+            worker=new SerialWorker(ex=>{ entries=false;pauseOnly=false; log("ENGINE ERROR: "+LogExport.Detail(ex)+" — entries blocked; coverage unverified, manual recovery required"); stateChanged(attached,"Error — guarded pause; verify exposure manually"); });
+            worker.AfterWork=UpdateSnapshot;
         }
-        public static string AliasFor(string name)
-        {
-#if KINFX_SIM_TEST
-            return SimAlias(name);
-#else
-            return "";
-#endif
-        }
-        public static bool Sim(Account a)
-        {
-#if KINFX_SIM_TEST
-            return a.Provider==Provider.Simulator || a.Provider==Provider.Playback || SimAllowed(a.Name);
-#else
-            return a.Provider==Provider.Simulator || a.Provider==Provider.Playback;
-#endif
-        }
-        // Shown in the account list and tickable. SIM TEST build: every account (an unconfirmed one asks the risk warning before Start / Flatten,
-        // and the engine still refuses it until it is confirmed). Default build: Simulator / Playback only, as before.
-        // Only CONNECTED accounts, like NinjaTrader's own Accounts tab: NT keeps Account objects of a removed / closed / max-loss account after its
-        // connection is gone (seen on real NT: 5 closed Tradeify accounts, Playback101 and Backtest listed as Disconnected with no balance).
-        // A follower that disconnects DURING a session stays in the table (the table is never rebuilt while attached) and is locked as before.
-        public static bool Listable(Account a){return a!=null&&Connected(a)&&(DashboardSafety.ListAllAccounts||Sim(a));}
-#if KINFX_SIM_TEST
-        // SIM TEST BUILD ONLY. Prop-firm evaluation accounts (Lucid / Tradeify on Tradovate) hang off a connection NinjaTrader labels Mode=Live,
-        // so Provider alone cannot tell them apart from a funded account. The operator attests per account by exact name in
-        // Documents\NinjaTrader 8\templates\KINFXTradeCopier\sim-allow.txt (one name per line, # comments). Loaded once per compile/restart.
-        // Empty or missing file = Simulator / Playback only. Sim() feeds the account list, Start/Flatten scope and the send-time recheck in Dispatch.
-        // Order matters: simAlias must be initialised BEFORE LoadSimAllow() runs (C# static field initialisers execute in textual order).
-        static Dictionary<string,string> simAlias=new Dictionary<string,string>(StringComparer.Ordinal);
-        static HashSet<string> simAllow=LoadSimAllow();
-        static HashSet<string> LoadSimAllow()
-        {
-            var h=new HashSet<string>(StringComparer.Ordinal);
-            try
-            {
-                string path=Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.MyDocuments),"NinjaTrader 8","templates","KINFXTradeCopier","sim-allow.txt");
-                foreach(var kv in LoadAllowFile(path)){h.Add(kv.Key);if(kv.Value.Length>0)simAlias[kv.Key]=kv.Value;}
-            }
-            catch{ h.Clear(); simAlias.Clear(); }
-            return h;
-        }
-        // Reads one allow file into name -> alias ("" when none). Missing file = empty. Any read error throws so the caller refuses everything.
-        public static Dictionary<string,string> LoadAllowFile(string path)
-        {
-            var d=new Dictionary<string,string>(StringComparer.Ordinal);
-            if(!File.Exists(path))return d;
-            foreach(var line in File.ReadAllLines(path)){string name,alias;if(DashboardChoices.ParseAllowLine(line,out name,out alias))d[name]=alias;}
-            return d;
-        }
-        public static string SimAlias(string name){string a;return name!=null&&simAlias.TryGetValue(name,out a)?a:"";}
-        public static bool SimAllowed(string name){var h=Volatile.Read(ref simAllow);return name!=null&&h.Contains(name);}
-        public static void SetSimAllow(IEnumerable<string> names){Volatile.Write(ref simAllow,new HashSet<string>(names??new string[0],StringComparer.Ordinal));}
-        public static string AllowPath {get{return Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.MyDocuments),"NinjaTrader 8","templates","KINFXTradeCopier","sim-allow.txt");}}
-        // Called ONLY after the user answered Yes to the risk warning that names these accounts. Appends them to sim-allow.txt (existing lines and aliases
-        // kept, no duplicates), then admits them in memory. The file is written first: if it cannot be written nothing is admitted. Returns null or the reason.
-        public static string RememberSimulated(IEnumerable<string> names,string path=null)
-        {
-            try
-            {
-                path=path??AllowPath;
-                var want=(names??new string[0]).Distinct(StringComparer.Ordinal).ToArray();
-                if(want.Length==0)return "no account";
-                foreach(var n in want)if(string.IsNullOrEmpty(n)||n!=n.Trim()||n.StartsWith("#")||n.IndexOf('=')>=0||n.IndexOf('\n')>=0||n.IndexOf('\r')>=0)return "account name cannot be stored safely: "+n;
-                var have=new HashSet<string>(LoadAllowFile(path).Keys,StringComparer.Ordinal);
-                var lines=File.Exists(path)?File.ReadAllLines(path).ToList():new List<string>{"# KINFX Trade Copier: accounts you confirmed as simulated / prop-firm evaluation. One exact NinjaTrader account name per line, optional \"= alias\". Delete a line to be asked again."};
-                foreach(var n in want)if(!have.Contains(n))lines.Add(n);
-                Directory.CreateDirectory(Path.GetDirectoryName(path));
-                SettingsStore.AtomicWriteLines(path,lines.ToArray());
-                var now=new HashSet<string>(Volatile.Read(ref simAllow),StringComparer.Ordinal);foreach(var n in want)now.Add(n);Volatile.Write(ref simAllow,now);
-                return null;
-            }
-            catch(Exception ex){return ex.Message;}
-        }
-        // Scope check for the KINFX_SIM_TEST build. A scope is allowed only when it is non-empty, has no null member and EVERY account is
-        // Simulator / Playback. One Live (or any other provider) account refuses the whole scope. Pure: reads Provider only.
-        public static bool SimScope(IEnumerable<Account> scope)
-        {
-            if(scope==null)return false;
-            int n=0;
-            foreach(var a in scope){ if(a==null||!Sim(a))return false; n++; }
-            return n>0;
-        }
-#endif
+        public static bool Listable(Account a){return a!=null&&Connected(a);}
         static bool Connected(Account a) { return a.Connection!=null && a.Connection.Status==ConnectionStatus.Connected; }
         public static int Position(Account a,Instrument inst)
         {
@@ -2509,30 +2871,25 @@ namespace NinjaTrader.NinjaScript.AddOns.Kinfx
             lock(a.Orders) return !a.Orders.Any(o=>BlocksStart(o,inst));
         }
         public void Start(Account selected,Instrument inst,IEnumerable<Tuple<Account,RiskSettings,RiskLatch>> selectedFollowers,bool copyAtm=true)
+        {Start(selected,inst,selectedFollowers,ExecutionMode.Standard,copyAtm);}
+        public void Start(Account selected,Instrument inst,IEnumerable<Tuple<Account,RiskSettings,RiskLatch>> selectedFollowers,ExecutionMode mode,bool copyAtm=true)
         {
-            // PUBLIC ALPHA: trading DISABLED for ALL providers, including Sim / Playback.
-            // Only same-artifact synthetic Account fixtures may reach offline paths; not a certified firewall.
-#if !KINFX_SIM_TEST
-            if(typeof(Account).Assembly!=typeof(CopierEngine).Assembly)
-            { BlockEntries();log("PUBLIC ALPHA SAFETY HOLD — Start blocked for ALL providers, including Sim / Playback. Trading DISABLED.");return; }
-#endif
-#if !KINFX_OFFLINE_FAKE && !KINFX_SIM_TEST
-            BlockEntries();log("ALL-ACCOUNT SAFETY HOLD — Start blocked, including Simulator / Playback. UI preview only; provider acceptance unverified.");return;
-#else
-#if KINFX_SIM_TEST
-            // SIM TEST BUILD: a scope is accepted only if EVERY account is Simulator / Playback. Anything else (Live, null, empty) is refused here, before any state changes.
-            if(selected==null||selectedFollowers==null){ BlockEntries();log("SIM TEST: Start refused — missing leader or follower list.");return; }
-            var scopeCheck=selectedFollowers.ToArray();selectedFollowers=scopeCheck; // verified list == used list: enumerate once
-            if(scopeCheck.Any(x=>x==null||x.Item1==null||x.Item2==null||x.Item3==null)||!SimScope(scopeCheck.Select(x=>x.Item1).Concat(new[]{selected}))){ BlockEntries();log("SIM TEST: Start refused — every account must be Simulator / Playback. Live accounts are never accepted.");return; }
-#endif
+            var scope=selectedFollowers==null?null:selectedFollowers.ToArray();
+            if(mode==null||!Listable(selected)||inst==null||string.IsNullOrWhiteSpace(inst.FullName)||scope==null||scope.Length==0||
+                scope.Any(x=>x==null||!Listable(x.Item1)||x.Item2==null||x.Item3==null))
+            {log("Start refused: select a connected leader, instrument and followers.");return;}
+            var identitiesAtRequest=scope.Select(x=>x.Item1).Concat(new[]{selected}).Select(a=>new {Account=a,a.Name,a.Connection}).ToArray();
+            string contract=inst.FullName;
+            selectedFollowers=scope;
             var list=selectedFollowers.Select(x=>Tuple.Create(x.Item1,x.Item2.Clone(),new RiskLatch{Locked=x.Item3.Locked,Reason=x.Item3.Reason})).ToArray();
             int request=Volatile.Read(ref controlGeneration);
             worker.Post(()=>
             {
                 if(disposed || request!=Volatile.Read(ref controlGeneration))return;
                 if(attached) { log("Already managing a session. Stop while flat first."); return; }
-                // Live blocked in v0.2: OCO double-fill, provider execution ordering and partial-fill divergence require simulation acceptance first.
-                if(!Sim(selected) || list.Any(x=>!Sim(x.Item1))) { log("LIVE BLOCKED in v0.2. Only Simulator / Playback; no live override is provided."); return; }
+                if(flatten.Pending.Any()||inst.FullName!=contract||identitiesAtRequest.Any(x=>string.IsNullOrWhiteSpace(x.Name)||
+                    x.Account.Name!=x.Name||x.Connection!=x.Account.Connection||!Listable(x.Account)))
+                {log("Start refused: pending flatten or account connection changed.");return;}
                 if(list.Length==0 || list.Select(x=>x.Item1.Name).Distinct().Count()!=list.Length || list.Any(x=>x.Item1==selected || x.Item1.Name==selected.Name || !x.Item2.Valid() || x.Item3.Locked)) { log("Start refused: select unlocked, valid followers."); return; }
                 var accounts=list.Select(x=>x.Item1).Concat(new[]{selected}).Distinct().ToArray();
                 if(accounts.Any(a=>!Connected(a))) { log("Start refused: all selected accounts must be connected."); return; }
@@ -2541,13 +2898,15 @@ namespace NinjaTrader.NinjaScript.AddOns.Kinfx
                 {
                     if(accounts.Any(a=>!Clean(a,inst))) throw new InvalidOperationException("Selected instrument already has a position / working order. No adoption or catch-up. "+DirtyReport(accounts,inst));
                     Interlocked.Increment(ref sessionGeneration);
+                    executionMode=mode;oco=new OcoMap();leaderLedger=new LeaderOrderLedger();
+                    leaderConnection=selected.Connection;leaderKey=selected.Name;
                     leader=selected; instrument=inst;mirrorAtm=copyAtm;sessionAccounts=accounts; DisposeDispatchers(); followers.Clear(); links.Clear(); tombstones.Clear();
                     lock(identityGate) { identities.Clear(); providerIdentities.Clear(); wrapperProviderIds.Clear(); preSubmitProviderIds.Clear(); }
-                    foreach(var item in list) followers.Add(new EngineAccount { Dispatcher=NewDispatcher(),Account=item.Item1,Settings=item.Item2.Clone(),Latch=new RiskLatch {Locked=item.Item3.Locked,Reason=item.Item3.Reason},HighWater=item.Item2.HighWater });
+                    foreach(var item in list) followers.Add(new EngineAccount { Dispatcher=NewDispatcher(),Account=item.Item1,AccountKey=item.Item1.Name,Connection=item.Item1.Connection,Settings=item.Item2.Clone(),Latch=new RiskLatch {Locked=item.Item3.Locked,Reason=item.Item3.Reason},HighWater=item.Item2.HighWater });
                     foreach(var f in followers){ Order[] existing; lock(f.Account.Orders)existing=f.Account.Orders.ToArray(); foreach(var o in existing){ if(o==null||o.Instrument==null||o.Instrument.FullName!=inst.FullName)continue; if(Order.IsTerminalState(o.OrderState))f.AddHistory(o); else if(o.OrderState==OrderState.Initialized&&o.Name!=null&&o.Name.StartsWith("KTC>",StringComparison.Ordinal))f.PreSessionGhost.Add(o); } }
                     foreach(var f in followers.Where(x=>!x.Settings.CopyAtm||!copyAtm))log(f.Account.Name+": ATM exit mirroring OFF — nonmarket exits skipped; market closes only. No native ATM clone / autonomous protection.");
                     followerView=followers.ToArray();
-                    attached=true; entries=false;pauseOnly=false;suppressNew=false;
+                    attached=true; entries=false;pauseOnly=false;
                     int session=sessionGeneration; Account origin=leader; string instrumentName=instrument.FullName;
                     leaderHandler=(sender,args)=>LeaderUpdate(sender,args,session,origin,instrumentName);
                     followerHandler=(sender,args)=>FollowerUpdate(sender,args,session,instrumentName);
@@ -2557,11 +2916,10 @@ namespace NinjaTrader.NinjaScript.AddOns.Kinfx
                     if(accounts.Any(a=>!Clean(a,inst))) throw new InvalidOperationException("Activity detected while arming. Start again only when flat.");
                     foreach(var f in followers) CheckRisk(f);
                     if(followers.Any(f=>f.Latch.Locked)) throw new InvalidOperationException("Risk guard latched at start; review telemetry/baseline.");
-                    lock(controlGate) { if(request!=controlGeneration)throw new InvalidOperationException("Start superseded by guard"); entries=true; } stateChanged(true,"COPYING — "+leader.Name+" / "+instrument.FullName); log("Armed explicitly: "+followers.Count+" simulation follower(s).");
+                    lock(controlGate) { if(request!=controlGeneration)throw new InvalidOperationException("Start superseded by guard"); entries=true; } stateChanged(true,"COPYING — "+leader.Name+" / "+instrument.FullName); foreach(var f in followers)Publish(f);log("Armed explicitly: "+followers.Count+" follower(s).");
                 }
-                catch(Exception ex) { Detach(); log("Start refused: "+ex.Message); }
+                catch(Exception ex) { Detach(); log("Start refused: "+LogExport.Detail(ex)); }
             });
-#endif
         }
         string Identity(Order order,string providerId,OrderState state)
         {
@@ -2598,47 +2956,32 @@ namespace NinjaTrader.NinjaScript.AddOns.Kinfx
             Order order=e.Order;
             if(origin!=leader || order==null || order.Account!=origin || selectedInstrument==null)return;
             if(disposed || !attached || order==null || order.Instrument==null || order.Instrument.FullName!=subscribedInstrument || (order.Name ?? "").StartsWith("KTC>"))return;
-            var s=new OrderSnapshot {Source=order,Origin=origin,InstrumentName=selectedInstrument.FullName,Session=generation,Execution=execution,Id=Identity(order,e.OrderId,e.OrderState),Oco=order.Oco,Name=order.Name,State=e.OrderState,Action=order.OrderAction,Type=order.OrderType,Entry=order.OrderEntry,Tif=order.TimeInForce,Gtd=order.Gtd,Quantity=e.Quantity,Limit=e.LimitPrice,Stop=e.StopPrice};
+            var s=new OrderSnapshot {Source=order,Origin=origin,InstrumentName=selectedInstrument.FullName,Session=generation,Execution=execution,Filled=e.Filled,LeaderPosition=Position(origin,selectedInstrument),Id=Identity(order,e.OrderId,e.OrderState),Oco=order.Oco,Name=order.Name,State=e.OrderState,Action=order.OrderAction,Type=order.OrderType,Entry=order.OrderEntry,Tif=order.TimeInForce,Gtd=order.Gtd,Quantity=e.Quantity,Limit=e.LimitPrice,Stop=e.StopPrice};
             lock(controlGate)Interlocked.Increment(ref leaderCaptured);
             if(!worker.Post(()=>{try{Process(s);}finally{Interlocked.Increment(ref leaderApplied);foreach(var f in followers)MaintainProtection(f);}}))
                 Interlocked.Increment(ref leaderApplied);
         }
         static bool Alive(OrderState s) { return s==OrderState.Submitted || s==OrderState.Accepted || s==OrderState.Working || s==OrderState.TriggerPending || s==OrderState.PartFilled; }
-        // Entry or exit? Evaluated on every leader event but only USED when the order is first seen: it fixes CopyLink.Exit, and later events of the same order
-        // take the update path, which never reads Exit again (so a Position change mid-order cannot re-classify it).
-        // Bracket legs (any OCO) keep the legacy rule. A plain Sell/Buy is an exit only when it reduces exposure: the leader's own position decides; if the leader shows no
-        // position (callback lag, synthetic fixtures) the followers' owned exposure decides. No exposure anywhere => the order OPENS a position and is copied as an entry.
-        bool ClassifyLeaderOrder(OrderSnapshot s)
-        {
-            bool exit=s.Action==OrderAction.Sell||s.Action==OrderAction.BuyToCover;
-            if(string.IsNullOrEmpty(s.Oco)&&(s.Action==OrderAction.Sell||s.Action==OrderAction.Buy))
-            {
-                int dir=s.Action==OrderAction.Sell?1:-1;              // exposure sign that this order would reduce
-                int lp=Position(leader,instrument);
-                if(lp!=0)exit=Math.Sign(lp)==dir;
-                else exit=followers.Any(f=>Math.Sign(OwnedPosition(f))==dir);
-            }
-            return exit;
-        }
         void Process(OrderSnapshot s)
         {
             if(!attached||s.Origin!=leader||s.Source.Account!=leader||s.Session!=Volatile.Read(ref sessionGeneration)||s.InstrumentName!=instrument.FullName)return;
             if(s.Id==null) { BlockEntries();foreach(var f in followers){f.AllocationUncertain=true;Lock(f,"Ambiguous provider order identity / transition — no catch-up, manual recovery required");}return; }
-            s.ExitResolved=ClassifyLeaderOrder(s);
-            if(!s.Exit&&s.Execution!=Volatile.Read(ref controlGeneration)) { tombstones.Add(s.Id); return; }
+            if(!leaderLedger.Observe(s))return;
+            if(!links.ContainsKey(s.Id)&&(!s.Exit&&s.Execution!=Volatile.Read(ref controlGeneration)||Order.IsTerminalState(s.State)))
+            {tombstones.Add(s.Id);return;}
             // Session-frozen mode. Market closes still mirror when bracket copying is off.
             if(s.Exit&&s.Type!=OrderType.Market&&!mirrorAtm)return;
             if(!RiskPolicy.Finite(s.Limit)||!RiskPolicy.Finite(s.Stop)||s.Limit<0||s.Stop<0||s.Quantity<=0||s.Quantity>1000000 ||
                 !(s.Action==OrderAction.Buy||s.Action==OrderAction.SellShort||s.Action==OrderAction.Sell||s.Action==OrderAction.BuyToCover) ||
                 !(s.Type==OrderType.Market||s.Type==OrderType.Limit||s.Type==OrderType.StopMarket||s.Type==OrderType.StopLimit||s.Type==OrderType.MIT))
             { BlockEntries(); foreach(var f in followers)Lock(f,"Invalid / unsupported leader order — entries blocked"); return; }
-            if(!Connected(leader)) { entries=false;pauseOnly=false; foreach(var f in followers) Lock(f,"Leader disconnected — no catch-up",!Connected(f.Account)); return; }
+            if(!Listable(leader)||leader.Name!=leaderKey||leader.Connection!=leaderConnection)
+            {BlockEntries();foreach(var f in followers)Lock(f,"Leader disconnected — no catch-up",!Connected(f.Account),NotifyPrefs.Disconnect);return;}
             List<CopyLink> copies;
             if(!links.TryGetValue(s.Id,out copies))
             {
                 if(tombstones.Contains(s.Id) || !Alive(s.State)) return;
-                if(suppressNew){tombstones.Add(s.Id);return;}
-                if(links.Count+tombstones.Count>=10000) { entries=false;pauseOnly=false; log("Session history bound reached — guarded pause; stop flat and restart."); return; }
+                if(!s.Exit&&links.Count+tombstones.Count>=10000) { entries=false;pauseOnly=false; log("Session history bound reached — guarded pause; stop flat and restart."); return; }
                 copies=new List<CopyLink>(); links[s.Id]=copies; // register BEFORE any Create/Submit and before reentrant callbacks.
                 if(!CopyLedger.AllowNew(entries,s.Exit)) { tombstones.Add(s.Id); return; }
                 foreach(var f in followers)
@@ -2649,50 +2992,240 @@ namespace NinjaTrader.NinjaScript.AddOns.Kinfx
                         if(s.Exit&&s.Type!=OrderType.Market&&!f.Settings.CopyAtm)continue;
                         if(f.Flattening || !Connected(f.Account))continue;
                         if(!s.Exit && (!entries || !f.Following || f.Paused || f.Latch.Locked || f.Ignored.Contains(s.Id)))continue;
-                        int desired=RiskPolicy.Quantity(s.Quantity,f.Settings.Ratio);
-                        if(s.Quantity*f.Settings.Ratio>1000000) { Lock(f,"Oversize follower quantity"); continue; }
-                        if(desired<=0&&(!s.Exit||string.IsNullOrEmpty(s.Oco)))continue;
-                        var link=new CopyLink {Follower=f,Latest=s,Exit=s.Exit,Desired=desired,Oco=oco.Get(f.Account.Name,s.Oco),Waiting=true};
-                        link.EntrySequence=++nextEntrySequence;copies.Add(link);RegisterGroup(link);
+                        int desired;
+                        if(s.Exit)
+                        {
+                            var exit=ExitQuantity(f,s);
+                            if(!exit.HasValue)continue;
+                            desired=exit.Value;
+                        }
+                        else
+                        {
+                            var plan=DryRun&&f.Settings.SizingMode=="Fixed"
+                                ?SizingPolicy.PlanEntry(s.Quantity,f.Settings,PreviewCommittedLots(f))
+                                :SizingPolicy.PlanEntry(s.Quantity,f.Settings,Math.Abs(EntryPosition(f)),PendingEntries(f));
+                            if(plan.Reason.Length>0)log(f.Account.Name+": "+plan.Reason);
+                            desired=plan.Quantity;
+                        }
+                        // Retain zero-lot Fixed increments for subsequent cumulative rounding.
+                        if(desired<=0&&(!s.Exit||string.IsNullOrEmpty(s.Oco)&&f.Settings.SizingMode!="Fixed"))continue;
+                        var link=new CopyLink {Follower=f,TradeCycleId=f.TradeCycleId,Latest=s,Exit=s.Exit,Desired=desired,
+                            DesiredSpec=new DesiredOrderSpec(desired,s.Limit,s.Stop),Oco=oco.Get(f.Account.Name+"#"+f.TradeCycleId,s.Oco),Waiting=true};
+                        link.EntrySequence=++nextEntrySequence;copies.Add(link);
+                        if(DryRun&&f.Settings.SizingMode=="Fixed")f.DryRunLinks.Add(link);
+                        if(!DryRun||f.Settings.SizingMode=="Fixed")RegisterGroup(link);
                         Submit(link);
                     }
-                    catch(Exception ex) { Lock(f,"Order error: "+ex.Message); }
+                    catch(Exception ex) { Lock(f,"Order error: "+LogExport.Detail(ex)); }
                 }
-                return;
             }
-            foreach(CopyLink link in copies)
+            else foreach(CopyLink link in copies)
             {
                 try
                 {
-                    if(link.Cancelled)continue;
+                    if(link.Cancelled||link.TradeCycleId!=link.Follower.TradeCycleId)continue;
+                    if(DryRun)
+                    {
+                        if(s.State==OrderState.Cancelled||s.State==OrderState.Rejected)
+                        {link.Cancelled=true;log("DRY RUN would cancel "+link.Follower.AccountKey);}
+                        else if(Alive(s.State)&&(link.Latest.Quantity!=s.Quantity||link.Latest.Limit!=s.Limit||link.Latest.Stop!=s.Stop))
+                            log("DRY RUN would amend "+link.Follower.AccountKey);
+                        bool resized=link.Latest.Quantity!=s.Quantity;
+                        link.Latest=s;
+                        if(link.Follower.Settings.SizingMode=="Fixed")
+                        {
+                            if(resized&&link.Exit&&link.Group==null&&Alive(s.State))
+                                link.Desired=ExitQuantity(link.Follower,s,link).GetValueOrDefault();
+                            if(resized||link.Cancelled||s.Filled>0)AllocateGroupLots(link.Follower);
+                            if(s.Exit&&s.Filled>0)FinishPreviewCycleIfFlat(link.Follower);
+                        }
+                        continue;
+                    }
                     if(s.Action!=link.Latest.Action||s.Type!=link.Latest.Type||s.Oco!=link.Latest.Oco||s.Tif!=link.Latest.Tif)
                     { link.OwnershipUncertain=true;if(link.Group!=null)link.Group.Frozen=true;Lock(link.Follower,"Unsupported leader action / type / OCO / time-in-force transition — submitted order unchanged; manual recovery required");continue; }
+                    int priorQuantity=link.Latest.Quantity;
                     link.Latest=s;
                     if(s.State==OrderState.Cancelled || s.State==OrderState.Rejected)
                     {
                         link.Cancelled=true; link.Waiting=false;
-                        if(link.Order!=null && !Order.IsTerminalState(link.Order.OrderState)) { var cf=link.Follower; var co=link.Order; Dispatch(cf,()=>cf.Account.Cancel(new[]{co}),err=>{ if(err!=null)Lock(cf,"Manage error: "+err.Message); },"Cancel "+co.OrderAction+" "+co.OrderType+" x"+co.Quantity); }
+                        RequestCancel(link,"Leader cancellation unresolved: ");
                         continue;
                     }
                     if(Alive(s.State))
                     {
-                        link.Desired=RiskPolicy.Quantity(s.Quantity,link.Follower.Settings.Ratio);
+                        var f=link.Follower;
+                        if(link.Exit)
+                        {
+                            // Repeated states and price edits cannot turn a prior zero-lot
+                            // scale-out into a new order after a later scale-in.
+                            if(s.Quantity!=priorQuantity)
+                            {
+                                int before=link.Desired;
+                                link.Desired=ExitQuantity(f,s,link).GetValueOrDefault();
+                                if(before==0&&link.Desired>0&&link.Order==null)link.Waiting=true;
+                            }
+                        }
+                        else if(s.Quantity!=priorQuantity)
+                        {
+                            var plan=SizingPolicy.PlanEntry(s.Quantity,f.Settings,Math.Max(0,Math.Abs(OwnedPosition(f))-link.ObservedFilled),PendingEntries(f,link.Order));
+                            if(plan.Reason.Length>0)log(f.Account.Name+": "+plan.Reason);
+                            if(plan.Quantity>0||plan.Reason=="Ratio rounds to 0 lots")link.Desired=plan.Quantity;
+                        }
+                        link.DesiredSpec=new DesiredOrderSpec(link.Desired,s.Limit,s.Stop);
                         if(link.Group!=null)RefreshGroupPlan(link.Group);
                         if(link.Waiting){if(!link.Follower.Flattening)Submit(link);} else Change(link);
                     }
                 }
-                catch(Exception ex) { Lock(link.Follower,"Manage error: "+ex.Message); }
+                catch(Exception ex) { Lock(link.Follower,"Manage error: "+LogExport.Detail(ex)); }
             }
-            // Filled links retained: follower fills may lag, and protective exits can arrive later.
+            // A retired OCO member can still advance the leader ledger. Refresh even
+            // when its own copy ignored this callback. MaintainProtection submits only
+            // after the leader callback has been applied and rechecks exit capacity.
+            if(s.Exit&&(s.Filled>0||Order.IsTerminalState(s.State)))
+            {
+                foreach(var link in links.Values.SelectMany(v=>v).Where(x=>x.Exit&&x.Group==null&&x.Order==null&&
+                    !x.Cancelled&&!x.FlatRetired&&(x.Waiting||x.Desired==0)&&Alive(x.Latest.State)&&
+                    x.TradeCycleId==x.Follower.TradeCycleId&&!x.Follower.ExitCompleted&&x.Follower.Settings.SizingMode=="Fixed")
+                    .OrderBy(x=>x.EntrySequence))
+                {
+                    link.Desired=ExitQuantity(link.Follower,link.Latest,link,refresh:true).GetValueOrDefault();
+                    link.DesiredSpec=new DesiredOrderSpec(link.Desired,link.Latest.Limit,link.Latest.Stop);
+                    link.Waiting=link.Desired>0;
+                    if(DryRun&&link.Waiting)Submit(link);
+                }
+            }
         }
-        decimal ScaledGroupQuantity(EngineAccount f,int quantity)
-        { return quantity*decimal.Parse(f.Settings.Ratio.ToString("R",CultureInfo.InvariantCulture),NumberStyles.Float,CultureInfo.InvariantCulture); }
+        // A preview has no provider callbacks. In live mode the same proportion
+        // can reserve pending lots for sizing, never establish a follower fill.
+        int ProportionalFill(CopyLink x)
+        {
+            int filled=Math.Min(x.Latest.Quantity,leaderLedger.Filled(x.Latest.Id));
+            int quantity=DryRun?x.Desired:x.RequestedQuantity;
+            return (int)SizingPolicy.Round((decimal)quantity*filled/x.Latest.Quantity,x.Follower.Settings.RoundingMode);
+        }
+        int PreviewCommittedLots(EngineAccount f)
+        {
+            return Math.Max(0,f.DryRunLinks.Sum(x=>x.Exit?-ProportionalFill(x):x.Cancelled?ProportionalFill(x):x.Desired));
+        }
+        void FinishPreviewCycleIfFlat(EngineAccount f)
+        {
+            long opened=f.DryRunLinks.Where(x=>!x.Exit).Sum(x=>(long)(x.Cancelled?leaderLedger.Filled(x.Latest.Id):x.Latest.Quantity));
+            long closed=f.DryRunLinks.Where(x=>x.Exit).Sum(x=>(long)leaderLedger.Filled(x.Latest.Id));
+            if(opened==0||closed!=opened)return;
+            f.DryRunLinks.Clear();f.ExitGroups.Clear();f.TradeCycleId++;Publish(f);
+        }
+        IEnumerable<CopyLink> CycleLinks(EngineAccount f)
+        {
+            if(DryRun)return f.DryRunLinks;
+            return links.Values.SelectMany(v=>v).Where(x=>x.Follower==f&&x.TradeCycleId==f.TradeCycleId&&!x.FlatRetired);
+        }
+        // Match the side of the copied entry, including ticket-style Sell to open a short.
+        IEnumerable<CopyLink> CycleEntries(EngineAccount f,bool exitLong)
+        {
+            return CycleLinks(f).Where(x=>{
+                var action=DryRun?x.Latest.Action:x.SubmittedAction;
+                return !x.Exit&&(DryRun||x.Order!=null)&&(exitLong?action==OrderAction.Buy:
+                    action==OrderAction.SellShort||action==OrderAction.Sell);
+            });
+        }
+        static int EntryCapacity(CopyLink entry)
+        {
+            // A terminal order contributes only its captured fills. A working order's total
+            // already includes its partial fills. Never add the filled prefix a second time.
+            return Order.IsTerminalState(entry.ObservedState)?entry.ObservedFilled:Math.Max(entry.ObservedFilled,entry.RequestedQuantity);
+        }
+        struct ExitScale
+        {
+            public long LeaderLots,FollowerLots;
+            public decimal Scale(long quantity)
+            {
+                return LeaderLots==0?0:Math.Min(int.MaxValue,(decimal)quantity*FollowerLots/LeaderLots);
+            }
+        }
+        ExitScale FixedScale(IEnumerable<CopyLink> entries)
+        {
+            var scale=new ExitScale();
+            foreach(var entry in entries)
+            {
+                int capacity=DryRun?(entry.Cancelled?ProportionalFill(entry):entry.Desired):EntryCapacity(entry);
+                if(capacity==0)continue;
+                var s=entry.Latest;
+                scale.LeaderLots+=s.State==OrderState.Cancelled||s.State==OrderState.Rejected?s.Filled:s.Quantity;
+                scale.FollowerLots+=capacity;
+            }
+            return scale;
+        }
+        static decimal ScaledGroupQuantity(EngineAccount f,ExitScale scale,int quantity)
+        {
+            if(f.Settings.SizingMode=="Fixed")return scale.Scale(quantity);
+            return Math.Min(int.MaxValue,SizingPolicy.Scale(quantity,f.Settings.Ratio));
+        }
+        // The two callbacks can arrive in either order. Count the larger proven
+        // prefix once, without inventing a leader execution in the intent ledger.
+        int AccountedLeaderExitLots(CopyLink x,ExitScale scale)
+        {
+            int lf=leaderLedger.Filled(x.Latest.Id);
+            if(x.ObservedFilled<=0)return lf;
+            if(x.ObservedState==OrderState.Filled||x.RequestedQuantity>0&&x.ObservedFilled>=x.RequestedQuantity)
+                return Math.Max(lf,x.Latest.Quantity);
+            if(scale.FollowerLots==0)return lf;
+            decimal implied=decimal.Ceiling((decimal)x.ObservedFilled*scale.LeaderLots/scale.FollowerLots);
+            return Math.Max(lf,(int)Math.Min(x.Latest.Quantity,implied));
+        }
+        int AccountedFollowerExitLots(CopyLink x)
+        {
+            if(DryRun)return ProportionalFill(x);
+            int pending=CapturedRemaining(x);
+            if(pending==0)return x.ObservedFilled;
+            // A leader-first fill can still execute against this reservation.
+            // Never subtract a pending fill twice, or after its terminal ACK.
+            return Math.Max(x.ObservedFilled,Math.Min(x.ObservedFilled+pending,ProportionalFill(x)));
+        }
+        // A rounded zero still contributes to the next exit. Null has no matching
+        // entry and must never acquire a claim on a later trade.
+        int? ExitQuantity(EngineAccount f,OrderSnapshot s,CopyLink current=null,bool refresh=false)
+        {
+            if(f.Settings.SizingMode!="Fixed")
+                return (int)SizingPolicy.Round(Math.Min(int.MaxValue,SizingPolicy.Scale(s.Quantity,f.Settings.Ratio)),f.Settings.RoundingMode);
+            bool exitLong=s.Action==OrderAction.Sell;
+            // Re-evaluation of an earlier zero must not adopt a later scale-in.
+            var entries=CycleEntries(f,exitLong);
+            if(refresh&&current!=null)entries=entries.Where(x=>x.EntrySequence<current.EntrySequence);
+            var scale=FixedScale(entries);
+            if(scale.LeaderLots==0||scale.FollowerLots==0)return null;
+            // An OCO's alternatives share a quota in AllocateGroupLots. For independent
+            // exits round the cumulative leader quantity once, then deduct prior allocations.
+            long prior=0,allocated=0;
+            if(string.IsNullOrEmpty(s.Oco))
+            {
+                foreach(var x in CycleLinks(f).Where(x=>x.Exit&&(x.Latest.Action==OrderAction.Sell)==exitLong&&
+                    (current==null||x.EntrySequence<current.EntrySequence)))
+                {
+                    // Working protection is not an earlier market scale-out. Only executed
+                    // lots from alternative exits count towards the market-close prefix.
+                    if(x.Group!=null||s.Type==OrderType.Market&&x.Latest.Type!=OrderType.Market||
+                        x.Latest.State==OrderState.Cancelled||x.Latest.State==OrderState.Rejected)
+                    {
+                        prior+=AccountedLeaderExitLots(x,scale);
+                        allocated+=AccountedFollowerExitLots(x);
+                    }
+                    else if(!x.Cancelled||x.ObservedState==OrderState.Filled)
+                    {
+                        prior+=x.Latest.Quantity;
+                        allocated+=x.Order==null?x.Desired:(long)x.ObservedFilled+CapturedRemaining(x);
+                    }
+                }
+            }
+            decimal target=SizingPolicy.Round(scale.Scale(prior+s.Quantity),f.Settings.RoundingMode);
+            if(DryRun)target=Math.Min(target,scale.FollowerLots);
+            return (int)Math.Max(0,target-allocated);
+        }
         void RegisterGroup(CopyLink link)
         {
             if(!link.Exit||string.IsNullOrEmpty(link.Oco))return;
             var f=link.Follower;ExitGroup group;
             if(!f.ExitGroups.TryGetValue(link.Oco,out group))
-            {group=new ExitGroup(link.Oco,Volatile.Read(ref sessionGeneration));f.ExitGroups.Add(link.Oco,group);}
+            {group=new ExitGroup(link.Oco,Volatile.Read(ref sessionGeneration)){TradeCycleId=f.TradeCycleId};f.ExitGroups.Add(link.Oco,group);}
             link.Group=group;group.Members.Add(link);RefreshGroupPlan(group);
         }
         bool CertifiedWaitingProtection(CopyLink link)
@@ -2701,38 +3234,80 @@ namespace NinjaTrader.NinjaScript.AddOns.Kinfx
             var proof=GroupCertificate(link.Group);
             return proof.Supported&&proof.Held>0;
         }
+        static int GroupLeaderQuantity(ExitGroup group)
+        {
+            // Cancelled intent keeps its allocation until a captured terminal acknowledgement.
+            return group.Members.Where(x=>!x.Cancelled||x.Order!=null&&(!Order.IsTerminalState(x.ObservedState)||x.SubmissionInFlight||
+                Volatile.Read(ref x.ChangesInFlight)>0||x.RequestedQuantity!=x.ReservedQuantity))
+                .Select(x=>x.Latest.Quantity).DefaultIfEmpty(0).Max();
+        }
         void RefreshGroupPlan(ExitGroup group)
         {
-            var f=group.Members[0].Follower;
-            // Cancelled intent keeps its allocation until a captured terminal acknowledgement.
-            // Once every member is acknowledged, keep only the consumed prefix; another explicit
-            // group can then claim the unused suffix without reusing already exited lots.
-            decimal demand=group.Members.Where(x=>!x.Cancelled||x.Order!=null&&(!Order.IsTerminalState(x.ObservedState)||x.SubmissionInFlight||Volatile.Read(ref x.ChangesInFlight)>0||x.RequestedQuantity!=x.ReservedQuantity))
-                .Select(x=>ScaledGroupQuantity(f,x.Latest.Quantity)).DefaultIfEmpty(group.Members.Sum(x=>(decimal)x.ObservedFilled)).Max();
             if(group.Completed){foreach(var x in group.Members.Where(x=>x.Order==null)){x.Cancelled=true;x.Waiting=false;}return;}
-            if(demand!=group.Demand)
-            {
-                group.Demand=demand;group.Revision++;
-                decimal total=0;long previous=0;
-                foreach(var g in f.ExitGroups.Values.OrderBy(x=>x.Members[0].EntrySequence))
-                {
-                    total+=g.Demand;long whole=checked((long)decimal.Floor(total));
-                    g.PlannedQuota=checked((int)(whole-previous));previous=whole;
-                }
-            }
-            AllocateGroupLots(f);
-            foreach(var member in group.Members)
-            {
-                member.Desired=Math.Min(group.Quota,checked((int)decimal.Ceiling(ScaledGroupQuantity(f,member.Latest.Quantity))));
-                if(member.Order==null&&!member.Cancelled)member.Waiting=member.Desired>0;
-            }
+            AllocateGroupLots(group.Members[0].Follower);
         }
         void AllocateGroupLots(EngineAccount f)
         {
             // Only an explicit, captured reduction can release still-unconsumed ordinals.
             // A mutable wrapper, a returned Change, or a pending callback cannot release ownership.
             if(Volatile.Read(ref f.CapturedCallbacks)!=Volatile.Read(ref f.AppliedCallbacks))return;
-            foreach(var g in f.ExitGroups.Values.OrderBy(x=>x.Members[0].EntrySequence))
+            var groups=f.ExitGroups.Values.Where(g=>g.TradeCycleId==f.TradeCycleId&&!g.FlatRetired).OrderBy(g=>g.Members[0].EntrySequence);
+            foreach(var side in groups.GroupBy(g=>g.Members[0].Latest.Action==OrderAction.Sell))
+            {
+                var entries=CycleEntries(f,side.Key).OrderBy(x=>x.EntrySequence).ToArray();
+                var independent=CycleLinks(f).Where(x=>x.Exit&&x.Group==null&&(x.Latest.Action==OrderAction.Sell)==side.Key).ToArray();
+                int consumed=independent.Sum(x=>x.ObservedFilled);
+                bool fixedMode=f.Settings.SizingMode=="Fixed";
+                var scale=fixedMode?FixedScale(entries):new ExitScale();
+                long leaderTotal=fixedMode?independent.Sum(x=>(long)AccountedLeaderExitLots(x,scale)):0;
+                // A pending execution affects the rounding prefix only. Ordinal
+                // ownership below still consumes exactly the captured follower fills.
+                long previous=fixedMode?independent.Sum(x=>(long)AccountedFollowerExitLots(x)):0;
+                decimal total=0;
+                foreach(var g in side)
+                {
+                    if(!g.Completed&&!g.Frozen)
+                    {
+                        int quantity=GroupLeaderQuantity(g);
+                        decimal demand=quantity>0?ScaledGroupQuantity(f,scale,quantity):g.Members.Sum(x=>(decimal)x.ObservedFilled);
+                        if(g.Demand!=demand||g.LeaderDemand!=quantity){g.Demand=demand;g.LeaderDemand=quantity;g.Revision++;}
+                    }
+                    // Scale the entire Fixed prefix before dividing (three thirds must
+                    // make one lot). A fully cancelled group retains only its spent lots.
+                    if(fixedMode&&g.LeaderDemand>0)leaderTotal+=g.LeaderDemand;
+                    else total+=g.Demand;
+                    // A subsequent scale-in can change the ratio, never the quantity
+                    // already consumed by a completed group.
+                    if(fixedMode&&g.Completed){previous+=g.Quota;continue;}
+                    long whole=checked((long)SizingPolicy.Round(total+scale.Scale(leaderTotal),f.Settings.RoundingMode));
+                    g.PlannedQuota=checked((int)Math.Max(0,whole-previous));previous+=g.PlannedQuota;
+                }
+                if(DryRun)
+                {
+                    // Use the same cumulative quotas and leg caps, without creating
+                    // ownership claims, waiting orders or live coverage.
+                    long available=Math.Max(0,scale.FollowerLots-independent.Sum(x=>x.Cancelled?ProportionalFill(x):x.Desired));
+                    foreach(var g in side)
+                    {
+                        g.Quota=(int)Math.Min(available,g.PlannedQuota);available-=g.Quota;
+                        foreach(var member in g.Members)member.Desired=GroupMemberQuantity(member,scale);
+                    }
+                }
+                else AllocateGroupLots(side,entries,consumed,scale);
+            }
+        }
+        static int GroupMemberQuantity(CopyLink member,ExitScale scale)
+        {
+            var g=member.Group;
+            int limit=checked((int)decimal.Ceiling(ScaledGroupQuantity(member.Follower,scale,member.Latest.Quantity)));
+            // A full-sized leg shares the complete cumulative quota, including
+            // rounding carried across a scale-in. Smaller targets keep their cap.
+            if(member.Follower.Settings.SizingMode=="Fixed"&&member.Latest.Quantity==g.LeaderDemand)limit=g.PlannedQuota;
+            return Math.Min(g.Quota,limit);
+        }
+        void AllocateGroupLots(IEnumerable<ExitGroup> groups,CopyLink[] entries,int consumedLots,ExitScale scale)
+        {
+            foreach(var g in groups)
             {
                 if(g.Completed||g.Frozen||g.FlatRetired||g.PlannedQuota>=g.Quota)continue;
                 int filled=g.Members.Sum(x=>x.ObservedFilled);
@@ -2745,19 +3320,18 @@ namespace NinjaTrader.NinjaScript.AddOns.Kinfx
                 }
                 g.Claims.Clear();g.Claims.AddRange(retained);g.Quota=g.PlannedQuota;g.Revision++;
             }
-            foreach(var g in f.ExitGroups.Values.OrderBy(x=>x.Members[0].EntrySequence))
+            foreach(var g in groups)
             {
                 if(g.Completed||g.Frozen||g.FlatRetired)continue;
                 int remaining=Math.Max(0,g.PlannedQuota-g.Quota);
-                var side=g.Members[0].Latest.Action==OrderAction.Sell?OrderAction.Buy:OrderAction.SellShort;
-                var entries=links.Values.SelectMany(v=>v).Where(x=>x.Follower==f&&!x.Exit&&!x.FlatRetired&&x.Order!=null&&(x.SubmittedAction==side||(side==OrderAction.SellShort&&x.SubmittedAction==OrderAction.Sell))).OrderBy(x=>x.EntrySequence);
-                int legacy=links.Values.SelectMany(v=>v).Where(x=>x.Follower==f&&x.Exit&&x.Group==null).Sum(x=>x.ObservedFilled);
+                var f=g.Members[0].Follower;
+                int legacy=consumedLots;
                 foreach(var entry in entries)
                 {
                     int consumed=Math.Min(legacy,entry.ObservedFilled);legacy-=consumed;
                     // A terminal entry (cancelled / rejected / filled, from captured callbacks) can never fill more: only its observed fills are lots.
                     // Counting its unfilled request let an OCO exit claim a lot of a CANCELLED entry and leave the real fill unprotected (real NT 2026-10-15).
-                    int capacity=Order.IsTerminalState(entry.ObservedState)?entry.ObservedFilled:Math.Max(entry.ObservedFilled,entry.RequestedQuantity);
+                    int capacity=EntryCapacity(entry);
                     var used=f.ExitGroups.Values.SelectMany(x=>x.Claims).Where(x=>x.Entry==entry).OrderBy(x=>x.First).ToArray();
                     int cursor=consumed;
                     foreach(var claim in used.Concat(new[]{new EntryLotClaim(entry,capacity,0)}))
@@ -2771,7 +3345,7 @@ namespace NinjaTrader.NinjaScript.AddOns.Kinfx
                 }
                 foreach(var member in g.Members)
                 {
-                    member.Desired=Math.Min(g.Quota,checked((int)decimal.Ceiling(ScaledGroupQuantity(f,member.Latest.Quantity))));
+                    member.Desired=GroupMemberQuantity(member,scale);
                     if(member.Order==null&&!member.Cancelled)member.Waiting=member.Desired>0;
                 }
             }
@@ -2802,7 +3376,7 @@ namespace NinjaTrader.NinjaScript.AddOns.Kinfx
             AllocateGroupLots(f);
             foreach(var group in f.ExitGroups.Values.ToArray())
             {
-                if(group.Completed||group.FlatRetired||group.PendingRetirements!=0)continue;
+                if(group.TradeCycleId!=f.TradeCycleId||group.Completed||group.FlatRetired||group.PendingRetirements!=0)continue;
                 var certificate=GroupCertificate(group);
                 if(group.Members.Sum(x=>x.ObservedFilled)>group.Claims.Sum(x=>x.Captured))
                 {group.Frozen=true;Lock(f,"OCO group fill exceeds captured allocated entry lots — reversal / double fill evidence retained; manual recovery required");continue;}
@@ -2814,6 +3388,7 @@ namespace NinjaTrader.NinjaScript.AddOns.Kinfx
                     if(member.Order!=null&&!Order.IsTerminalState(member.ObservedState))
                     {
                         member.OcoRetired=true;group.PendingRetirements++;var order=member.Order;
+                        member.CancellationRequested=true;member.CancelState=CommandState.Queued;
                         Dispatch(f,()=>{
                             lock(controlGate)
                             {
@@ -2821,25 +3396,27 @@ namespace NinjaTrader.NinjaScript.AddOns.Kinfx
                                     throw new GroupSupportChangedException("group support frontier changed before cancel authorization; cancellation NOT sent");
                             }
                             // This is a local authorization, never a promise of provider OCO atomicity.
+                            member.CancelState=CommandState.Sent;
                             f.Account.Cancel(new[]{order});
                         },err=>{
                             group.PendingRetirements--;
                             if(err is GroupSupportChangedException)
                             {
                                 // No Cancel was sent. Retain the order until a NEW settled proof authorizes retirement.
+                                member.CancellationRequested=false;member.CancelState=CommandState.None;
                                 group.Completed=false;group.Revision++;member.Cancelled=false;member.OcoRetired=false;
-                                log(f.Account.Name+": "+err.Message);
+                                log(f.Account.Name+": "+LogExport.Detail(err));
                             }
-                            else if(err!=null){group.Frozen=true;member.OcoRetired=false;Lock(f,"Certified OCO cancellation unresolved: "+err.Message);}
+                            else if(err!=null){member.CancelState=CommandState.AcceptanceUnknown;group.Frozen=true;member.OcoRetired=false;Lock(f,"Certified OCO cancellation unresolved: "+LogExport.Detail(err));}
                         });
                     }
                 }
             }
-            if(f.ExitGroups.Values.Any(g=>g.Completed||g.Members.Any(x=>x.ObservedState==OrderState.Filled&&x.ObservedFilled>0))&&OwnedPosition(f)==0)
+            if(!f.ExitCompleted&&f.ExitGroups.Values.Any(g=>g.TradeCycleId==f.TradeCycleId&&(g.Completed||g.Members.Any(x=>x.ObservedState==OrderState.Filled&&x.ObservedFilled>0)))&&OwnedPosition(f)==0)
             {
                 // Stop new entries; account-flat never proves another group's completion.
                 // An explicit waiting exit may continue only with its own settled ownership certificate.
-                f.ExitCompleted=true;f.Following=false;CancelEntries(f);
+                f.ExitCompleted=true;f.Following=false;CancelEntries(f);Publish(f);
                 foreach(var waiting in links.Values.SelectMany(v=>v).Where(x=>x.Follower==f&&x.Exit&&x.Order==null&&x.Group==null)){waiting.Cancelled=true;waiting.Waiting=false;}
             }
         }
@@ -2922,7 +3499,12 @@ namespace NinjaTrader.NinjaScript.AddOns.Kinfx
             // position in AllowedRemaining. Those protective orders are then cancelled by the existing Change path (qty<=filled once the market exit is accepted) and, for OCO
             // members, by the exit-fill path; MarketExitFillCancelsOwnOrphanedStopWithoutOco pins that they are cancelled exactly once.
             bool marketExit=current.Exit&&current.Latest.Type==OrderType.Market;
-            var reservations=links.Values.SelectMany(v=>v).Where(x=>x.Follower==f&&x!=current&&x.Exit&&x.Order!=null&&x.SubmittedAction==current.Latest.Action&&!(marketExit&&x.Latest!=null&&x.Latest.Type!=OrderType.Market))
+            var reservations=links.Values.SelectMany(v=>v).Where(x=>x.Follower==f&&x!=current&&x.Exit&&x.Order!=null&&x.SubmittedAction==current.Latest.Action)
+                // A Fixed market close can include earlier target fills in its prefix.
+                // Keep the outstanding reservation while either execution may be in
+                // flight, including a leader fill preceding its follower callback.
+                .Where(x=>!marketExit||x.Latest.Type==OrderType.Market||f.Settings.SizingMode=="Fixed"&&
+                    (x.ObservedFilled>0||leaderLedger.Filled(x.Latest.Id)>0||current.Order==null&&x.CancellationRequested))
                 // Issue #3: a sibling the engine retired because its OCO group completed no longer reserves capacity for ANOTHER group.
                 // Its stale captured Working state would otherwise make a still-open group look like it has no closable exposure and
                 // get its sole protection cancelled. Leader-cancelled links (Cancelled but not OcoRetired) still reserve until acknowledged.
@@ -2955,7 +3537,7 @@ namespace NinjaTrader.NinjaScript.AddOns.Kinfx
         }
         SerialWorker NewDispatcher()
         {
-            var d=new SerialWorker(ex=>log("PROVIDER DISPATCH ERROR: "+ex.Message));
+            var d=new SerialWorker(ex=>log("PROVIDER DISPATCH ERROR: "+LogExport.Detail(ex)));
             lock(dispatchers)dispatchers.Add(d);
             return d;
         }
@@ -2967,32 +3549,66 @@ namespace NinjaTrader.NinjaScript.AddOns.Kinfx
         // Runs ONE provider call on the account's own thread. `done` runs on the ENGINE worker with null on success or the exception.
         // The call counts as in flight until `done` has run, so CanClose / Dispose refuse while any provider call is unresolved.
         // A refused post (engine stopping) never leaks the counter and is never reported as a successful send.
-        void Dispatch(EngineAccount f,Action call,Action<Exception> done,string what=null)
+        void Dispatch(EngineAccount f,Action call,Action<Exception> done,string what=null,Action release=null)
         {
-#if KINFX_SIM_TEST
-            var leaderAtQueue=leader;
-#endif
+            int generation=SessionGeneration;
+            var mode=executionMode;
             Interlocked.Increment(ref providerCallsInFlight);
             Action<Exception> finish=err=>
             {
-                Action fin=()=>{ try { done(err); } catch(Exception ex) { log("PROVIDER COMPLETION ERROR: "+ex.Message); } finally { Interlocked.Decrement(ref providerCallsInFlight);ReconcileGroups(f); } };
-                if(!worker.Post(fin)) { Interlocked.Decrement(ref providerCallsInFlight); if(err!=null)log(f.Account.Name+": provider call failed while engine stopping: "+err.Message); }
+                if(release!=null)release();
+                Action fin=()=>{
+                    try {done(err);}
+                    catch(Exception ex){log("PROVIDER COMPLETION ERROR: "+LogExport.Detail(ex));}
+                    finally {Interlocked.Decrement(ref providerCallsInFlight);ReconcileGroups(f);}
+                };
+                if(!worker.Post(fin))Interlocked.Decrement(ref providerCallsInFlight);
             };
-            if(!f.Dispatcher.Post(()=>{ Exception err=null; try {
-#if KINFX_SIM_TEST
-                // SIM TEST BUILD: provider is re-read when the call is actually sent, not only at Start. Fail closed: the call is NOT sent and the account is locked by the normal error path.
-                if(f.Account==null||!Sim(f.Account)||leaderAtQueue==null||!Sim(leaderAtQueue))throw new InvalidOperationException("SIM TEST: account is not Simulator / Playback at send time; call was NOT sent");
-                if(dryRun){ log("DRY RUN would send to "+f.Account.Name+": "+(what??"provider call")); finish(null); return; }
-#endif
-                call(); } catch(Exception ex) { err=ex;if(!(ex is GroupSupportChangedException))f.ProviderFaulted=true; } finish(err); }))
-                finish(new InvalidOperationException("provider dispatcher stopped; call was NOT sent"));
+            if(!f.Dispatcher.Post(()=>{
+                Exception error=null;
+                try
+                {
+                    if(mode.DryRun||!attached||generation!=SessionGeneration||mode!=executionMode||
+                        !Listable(f.Account)||f.Account.Name!=f.AccountKey||f.Connection!=f.Account.Connection)
+                        throw new InvalidOperationException("Session or connection changed, "+what+" not sent");
+                    call();
+                }
+                catch(Exception ex){error=ex;if(!(ex is GroupSupportChangedException))f.ProviderFaulted=true;}
+                finish(error);
+            }))finish(new InvalidOperationException("provider dispatcher stopped; call was NOT sent"));
+        }
+        void RequestCancel(CopyLink link,string reason)
+        {
+            var f=link.Follower;var order=link.Order;
+            if(DryRun||order==null||link.CancelState!=CommandState.None||Order.IsTerminalState(link.ObservedState)||Order.IsTerminalState(order.OrderState))return;
+            link.CancellationRequested=true;link.CancelState=CommandState.Queued;
+            Dispatch(f,()=>{
+                if(link.SubmitVetoed||Order.IsTerminalState(order.OrderState))return;
+                link.CancelState=CommandState.Sent;
+                f.Account.Cancel(new[]{order});
+            },err=>{
+                if(err==null)return;
+                if(link.CancelState!=CommandState.Acknowledged)
+                    link.CancelState=link.CancelState==CommandState.Sent?CommandState.AcceptanceUnknown:CommandState.Rejected;
+                Lock(f,reason+LogExport.Detail(err));
+            },"Cancel");
         }
         void Submit(CopyLink link,string errPrefix="Order error: ")
         {
             var f=link.Follower;
-            if(!Connected(f.Account)) { link.Waiting=false; Lock(f,"Disconnected — no catch-up"); return; }
+            if(!Listable(f.Account)||f.Account.Name!=f.AccountKey||f.Connection!=f.Account.Connection)
+            {link.Waiting=false;Lock(f,"Disconnected — no catch-up",true,NotifyPrefs.Disconnect);return;}
             if(!link.Exit && (!entries||!f.Following||f.Paused||f.Latch.Locked||link.Cancelled)) { link.Waiting=false; return; }
-            if(link.Group!=null&&link.Desired==0){link.Waiting=false;return;}
+            var s=link.Latest;
+            if(!(s.Type==OrderType.Market||s.Type==OrderType.Limit||s.Type==OrderType.StopMarket||s.Type==OrderType.StopLimit||s.Type==OrderType.MIT)) { Lock(f,"Unsupported order type"); link.Waiting=false; return; }
+            if(DryRun)
+            {
+                link.Waiting=false;
+                if(link.Desired>0)Emit("Preview","Order","Order",f.Account.Name,"DRY RUN would send to "+f.Account.Name+": Submit "+s.Action+" "+link.Desired+" "+s.Type);
+                else if(link.Exit&&f.Settings.SizingMode=="Fixed")Emit("Preview","Order","Order",f.Account.Name,"DRY RUN would skip "+f.Account.Name+": "+s.Action+" "+s.Type+" — 0 lots after cumulative sizing");
+                return;
+            }
+            if(link.Exit&&link.Desired==0){link.Waiting=false;return;}
             if(link.Group!=null&&link.Group.Members.Any(x=>x!=link&&(x.SubmissionInFlight||x.Order!=null&&!x.AcceptanceConfirmed&&!Order.IsTerminalState(x.ObservedState))))return;
             var authorization=link.Group!=null?GroupCertificate(link.Group):null;
             if(authorization!=null&&!authorization.Supported)return;
@@ -3011,57 +3627,72 @@ namespace NinjaTrader.NinjaScript.AddOns.Kinfx
                 // Only retain delayed protection if THIS copier has an entry link; never adopt an unrelated later position.
                 if(link.Exit && (!f.ExitCompleted||link.Group!=null&&!link.Group.Completed) && (HasPendingEntryWork(f)||OwnedPosition(f)!=0) && links.Values.SelectMany(x=>x).Any(x=>x.Follower==f&&!x.Exit&&x.Order!=null&&(!x.Cancelled||x.ObservedFilled>0)))
                 { if(DateTime.UtcNow-link.WaitingSince>TimeSpan.FromSeconds(10)){link.Waiting=false;Lock(f,"Exit could not obtain closable exposure within 10s — review protection");}else link.Waiting=true;return; }
-                link.Waiting=false; if(link.Exit){f.ExitDroppedNothingToClose=true;f.ExitDroppedAtSequence=link.EntrySequence;log(f.Account.Name+": leader exit ignored, nothing to close");if(f.DryRunRetired>0)log(f.Account.Name+": dry run: no position was ever opened");} else log(f.Account.Name+": entry skipped, projected cap / floor quantity"); return;
+                link.Waiting=false; if(link.Exit){f.ExitDroppedNothingToClose=true;f.ExitDroppedAtSequence=link.EntrySequence;log(f.Account.Name+": leader exit ignored, nothing to close");} else log(f.Account.Name+": entry skipped, projected cap / floor quantity"); return;
             }
-            var s=link.Latest;
-            if(!(s.Type==OrderType.Market||s.Type==OrderType.Limit||s.Type==OrderType.StopMarket||s.Type==OrderType.StopLimit||s.Type==OrderType.MIT)) { Lock(f,"Unsupported order type"); link.Waiting=false; return; }
+            int followGeneration=f.FollowGeneration,pauseGeneration=f.PauseGeneration;
             Order order=f.Account.CreateOrder(instrument,s.Action,s.Type,s.Entry,s.Tif,qty,s.Limit,s.Stop,link.Oco,"KTC>"+Guid.NewGuid().ToString("N"),s.Tif==TimeInForce.Gtd?s.Gtd:Core.Globals.MaxDate,null);
             // Linearization: OFF and this authorization share controlGate. Broker calls NEVER hold it.
             // Already authorized work can arrive after OFF; cancellation / terminal acknowledgement is best effort.
             lock(controlGate)
             {
-                if(!link.Exit&&(!entries||!f.Following||f.Paused||f.Latch.Locked||link.Cancelled)) { link.Cancelled=true; link.Waiting=false; return; }
+                if(!link.Exit&&(!entries||!f.Following||f.Paused||f.Latch.Locked||link.Cancelled))
+                {f.PreSessionGhost.Add(order);link.Cancelled=true;link.Waiting=false;return;}
+                link.SubmittedSpec=new DesiredOrderSpec(qty,s.Limit,s.Stop);
                 link.Order=order;link.Wrappers.Add(order); link.SubmittedAction=s.Action; link.RequestedQuantity=qty; link.ReservedQuantity=qty; link.ObservedState=OrderState.Submitted; link.Waiting=false; link.SubmissionInFlight=true; ledgerUnresolved=true;
             }
+            bool handedToProvider=false;
             Dispatch(f,()=>{
-                if(!link.Exit&&f.ProviderFaulted)throw new InvalidOperationException("entry not sent: an earlier provider call for this account failed");
+                // Linearize at the dispatcher boundary, after all earlier provider operations.
+                if(!link.Exit)lock(controlGate)
+                {
+                    if(!attached||s.Session!=SessionGeneration||s.Execution!=controlGeneration||f.ProviderFaulted||
+                        !entries||!f.Following||f.Paused||f.ManualOff||f.Latch.Locked||f.Flattening||link.Cancelled||
+                        followGeneration!=f.FollowGeneration||pauseGeneration!=f.PauseGeneration||
+                        !Listable(leader)||leader.Name!=leaderKey||leader.Connection!=leaderConnection||
+                        !Listable(f.Account)||order.Account!=f.Account||f.Connection!=f.Account.Connection)
+                    {
+                        link.SubmitVetoed=true;
+                        throw new GroupSupportChangedException("Entry authorization changed, submission NOT sent");
+                    }
+                }
                 if(authorization!=null)lock(controlGate)
                 {
                     if(link.Cancelled||f.ProviderFaulted||f.AllocationUncertain||link.Group.Frozen||authorization.Session!=Volatile.Read(ref sessionGeneration)||authorization.Revision!=Volatile.Read(ref link.Group.Revision)||authorization.Frontier!=Volatile.Read(ref f.CapturedCallbacks)||authorization.LeaderFrontier!=Volatile.Read(ref leaderCaptured))
                         throw new GroupSupportChangedException("waiting protection frontier changed before submit authorization; submission NOT sent");
                 }
+                handedToProvider=true;
                 f.Account.Submit(new[]{order});
             },err=>
             {
                 try {
-                    if(err is GroupSupportChangedException)
+                    if(err!=null&&!handedToProvider)
                     {
+                        link.SubmitVetoed=true;
                         // No Submit was sent. Discard only this unsent wrapper, then re-evaluate captured evidence.
                         // The wrapper stays in Account.Orders as Initialized: record it as a never-sent copier ghost (inert unless it ever fills).
                         f.PreSessionGhost.Add(order);
-                        link.Wrappers.Remove(order);link.Order=null;link.RequestedQuantity=link.ReservedQuantity=0;link.Waiting=!link.Cancelled;
-                        log(f.Account.Name+": "+err.Message);
+                        link.Wrappers.Remove(order);link.Order=null;link.RequestedQuantity=link.ReservedQuantity=0;link.Waiting=link.Exit&&!link.Cancelled&&err is GroupSupportChangedException;
+                        if(!link.Waiting)link.Cancelled=true;
+                        if(!(err is GroupSupportChangedException))Lock(f,errPrefix+LogExport.Detail(err));
+                        log(f.Account.Name+": "+LogExport.Detail(err));
                     }
-                    else if(err==null){
-#if KINFX_SIM_TEST
-                        // DRY RUN: nothing reached the provider, so this wrapper can never be acknowledged or fill. Retire it as a never-sent ghost at once;
-                        // otherwise the ledger waits on it forever: the leader exit then locks every follower after 10 s and Stop is refused (real NT 2026-10-14).
-                        if(dryRun){link.Cancelled=true;link.Waiting=false;link.ObservedState=OrderState.Cancelled;f.PreSessionGhost.Add(order);f.DryRunRetired++;}else
-#endif
-                        log("COPY "+f.Account.Name+" "+s.Action+" "+qty+" "+s.Type);
-                    }else Lock(f,errPrefix+err.Message);
+                    else if(err==null)
+                        Emit("Submit","Order","Order",f.Account.Name,"COPY "+f.Account.Name+" "+s.Action+" "+qty+" "+s.Type);
+                    else Lock(f,errPrefix+LogExport.Detail(err));
                 }
-                finally { lock(controlGate)link.SubmissionInFlight=false; RecomputeDisablePending(f);if(authorization!=null)MaintainProtection(f);
-#if KINFX_SIM_TEST
-                    if(dryRun)ReconcileCloseEvidence(); // no provider callback will ever arrive for a dry-run wrapper
-#endif
+                finally
+                {
+                    lock(controlGate)link.SubmissionInFlight=false;
+                    RecomputeDisablePending(f);
+                    if(authorization!=null)MaintainProtection(f);
+                    ReconcileCloseEvidence();
                 }
             },"Submit "+s.Action+" "+qty+" "+s.Type+(s.Exit?" (exit)":" (entry)")+" on "+instrument.FullName);
         }
         void Change(CopyLink link,string errPrefix="Manage error: ")
         {
             var f=link.Follower; var order=link.Order; var s=link.Latest;
-            if(order==null||Order.IsTerminalState(link.ObservedState)||Order.IsTerminalState(order.OrderState)||f.Flattening||!link.AcceptanceConfirmed)return;
+            if(DryRun||order==null||Order.IsTerminalState(link.ObservedState)||Order.IsTerminalState(order.OrderState)||f.Flattening||!link.AcceptanceConfirmed)return;
             if(!Connected(f.Account)) { Lock(f,"Disconnected — protection may be stale");return; }
             CheckRisk(f);
             if(Order.IsTerminalState(order.OrderState)||link.Cancelled)return;
@@ -3100,7 +3731,7 @@ namespace NinjaTrader.NinjaScript.AddOns.Kinfx
             if(qty<=filled)
             {
                 if(link.Group!=null){var proof=GroupCertificate(link.Group);if(!proof.Supported||proof.Held>0||proof.Future>0)return;}
-                link.Cancelled=true; link.Waiting=false; Dispatch(f,()=>f.Account.Cancel(new[]{order}),err=>{ if(err!=null)Lock(f,errPrefix+err.Message); },"Cancel working order");
+                link.Cancelled=true; link.Waiting=false;RequestCancel(link,errPrefix);
                 if(link.Exit&&p==0&&OwnedPosition(f)!=0)Lock(f,"Flat Position conflicts with owned executions — exits cancelled to prevent reversal; review protection");
                 return;
             }
@@ -3111,11 +3742,17 @@ namespace NinjaTrader.NinjaScript.AddOns.Kinfx
             // Order object here and sending later would let a newer Change overwrite an older, still-queued one.
             double wantLimit=s.Limit,wantStop=s.Stop; int wantQty=qty;
             link.SentQty=wantQty; link.SentLimit=wantLimit; link.SentStop=wantStop; link.AwaitingChangeAck=true; Interlocked.Increment(ref link.ChangesInFlight);link.PendingChangeQuantities.Add(wantQty);
-            Dispatch(f,()=>{ try { order.QuantityChanged=wantQty; order.LimitPriceChanged=wantLimit; order.StopPriceChanged=wantStop; f.Account.Change(new[]{order}); } finally { Interlocked.Decrement(ref link.ChangesInFlight); } },err=>{ link.PendingChangeQuantities.Remove(wantQty);if(err!=null)Lock(f,errPrefix+err.Message); },"Change protective order to qty "+wantQty);
+            Dispatch(f,()=>{
+                order.QuantityChanged=wantQty;order.LimitPriceChanged=wantLimit;order.StopPriceChanged=wantStop;
+                f.Account.Change(new[]{order});
+            },err=>{
+                link.PendingChangeQuantities.Remove(wantQty);
+                if(err!=null)Lock(f,errPrefix+LogExport.Detail(err));
+            },"Change order",()=>Interlocked.Decrement(ref link.ChangesInFlight));
         }
         void FollowerUpdate(object sender,OrderEventArgs e,int generation,string subscribedInstrument)
         {
-            if(generation!=Volatile.Read(ref sessionGeneration))return;
+            if(DryRun||generation!=Volatile.Read(ref sessionGeneration))return;
             Account account=sender as Account;
             if(e.Order==null||account==null||e.Order.Account!=account||e.Order.Instrument==null||e.Order.Instrument.FullName!=subscribedInstrument)return;
             // Real NinjaTrader raises an Initialized OrderUpdate from CreateOrder, BEFORE Submit, carrying a client id. For a copier wrapper ("KTC>") that is not
@@ -3139,6 +3776,7 @@ namespace NinjaTrader.NinjaScript.AddOns.Kinfx
                 if(!attached||snapshot.Session!=Volatile.Read(ref sessionGeneration)||snapshot.InstrumentName!=instrument.FullName)return;
                 var f=followers.FirstOrDefault(x=>x.Account==snapshot.Account); if(f==null)return;
                 var link=FindFollowerLink(f,order,snapshot.ProviderId);
+                bool firstAck=link!=null&&!link.AcceptanceConfirmed;
                 f.LastOrderEventUtc=DateTime.UtcNow;
                 if(link==null&&!f.Flattening&&!f.KnownHistory(order,eventState,snapshot.ProviderId,snapshot.Filled)){f.AllocationUncertain=true;Lock(f,"Unknown follower order activity — no adoption / manual review");}
                 if(link!=null)
@@ -3148,10 +3786,12 @@ namespace NinjaTrader.NinjaScript.AddOns.Kinfx
                     if(!string.IsNullOrEmpty(link.ProviderId)&&snapshot.ProviderId!=link.ProviderId&&!preSubmitReplacement) { link.OwnershipUncertain=true;Lock(f,"Follower provider identity transition ambiguous — captured fill evidence retained, manual recovery required"); }
                     else if(!string.IsNullOrEmpty(snapshot.ProviderId)){link.ProviderId=snapshot.ProviderId;link.ProviderIdPreSubmit=eventState==OrderState.Initialized;}
                     link.Wrappers.Add(order);link.Order=order;
+                    if(link.CancellationRequested&&Order.IsTerminalState(eventState))
+                        link.CancelState=eventState==OrderState.Rejected?CommandState.Rejected:CommandState.Acknowledged;
                     if(eventState==OrderState.Accepted||eventState==OrderState.Working||eventState==OrderState.TriggerPending||eventState==OrderState.PartFilled||snapshot.Filled>0)link.AcceptanceConfirmed=true;
                     int prior=link.ObservedFilled;
                     if(snapshot.Filled!=prior||Order.IsTerminalState(snapshot.State))link.ExecutionEvidence.Add(snapshot);
-                    if(snapshot.Filled<prior||snapshot.Action!=link.SubmittedAction||snapshot.Type!=link.Latest.Type)Lock(f,"Follower execution metadata divergence — manual recovery required");
+                    if(snapshot.Filled<prior||snapshot.Action!=link.SubmittedAction||snapshot.Type!=link.Latest.Type)Lock(f,"Follower execution metadata divergence — manual recovery required",true,NotifyPrefs.Divergence);
                     bool terminalRegression=(link.ObservedState==OrderState.Filled&&eventState!=OrderState.Filled)||(Order.IsTerminalState(link.ObservedState)&&!Order.IsTerminalState(eventState));
                     if(terminalRegression)Lock(f,"Follower terminal-state evidence divergence — older active state cannot revoke terminal acknowledgement; manual recovery required");
                     if(snapshot.Filled!=prior)f.LastFillUtc=DateTime.UtcNow;
@@ -3178,8 +3818,9 @@ namespace NinjaTrader.NinjaScript.AddOns.Kinfx
                     if(eventState==OrderState.Filled&&snapshot.Filled!=link.RequestedQuantity)
                         Lock(f,"Terminal fill quantity divergence — expected="+link.RequestedQuantity+", observed="+snapshot.Filled+"; no makeup / chase, manual reconciliation required");
                     if(link.Exit&&snapshot.Filled>prior&&!string.IsNullOrEmpty(link.Oco)&&links.Values.SelectMany(v=>v).Any(x=>x!=link&&x.Follower==f&&x.Exit&&x.Oco==link.Oco&&x.ObservedFilled>0))
-                        Lock(f,"OCO multiple exits filled — durable divergence lock; provider atomicity not guaranteed, manual recovery required");
-                    if(link.Exit&&link.Group==null&&eventState==OrderState.Filled)
+                        Lock(f,"OCO multiple exits filled — durable divergence lock; provider atomicity not guaranteed, manual recovery required",true,NotifyPrefs.Divergence);
+                    if(link.TradeCycleId==f.TradeCycleId&&link.Exit&&link.Group==null&&eventState==OrderState.Filled&&
+                        (f.Settings.SizingMode!="Fixed"||OwnedPosition(f)==0))
                     {
                         f.ExitCompleted=true; f.Following=false; link.Cancelled=true; link.Waiting=false;
                         CancelEntries(f);
@@ -3187,16 +3828,31 @@ namespace NinjaTrader.NinjaScript.AddOns.Kinfx
                         foreach(var sibling in links.Values.SelectMany(v=>v).Where(x=>x.Follower==f&&x.Exit&&x!=link&&!string.IsNullOrEmpty(link.Oco)&&x.Oco==link.Oco).ToArray())
                         {
                             sibling.Cancelled=true; sibling.Waiting=false; sibling.OcoRetired=true;
-                            if(sibling.Order!=null&&!Order.IsTerminalState(sibling.Order.OrderState)) { var so=sibling.Order; Dispatch(f,()=>f.Account.Cancel(new[]{so}),err=>{ if(err!=null)Lock(f,"OCO cancellation unresolved: "+err.Message); },"Cancel OCO sibling"); }
+                            RequestCancel(sibling,"OCO cancellation unresolved: ");
                         }
                     }
-                    if(link.Exit&&link.Group==null&&(eventState==OrderState.Cancelled||eventState==OrderState.Rejected))
+                    if(link.TradeCycleId==f.TradeCycleId&&link.Exit&&link.Group==null&&(eventState==OrderState.Cancelled||eventState==OrderState.Rejected))
                     {
-                        f.ExitCompleted=true; f.Following=false; link.Cancelled=true; link.Waiting=false;
-                        CancelEntries(f);
-                        foreach(var waiting in links.Values.SelectMany(v=>v).Where(x=>x.Follower==f&&x.Exit&&x.Waiting&&x.Order==null&&x.Group==null)) { waiting.Cancelled=true;waiting.Waiting=false; }
+                        link.Cancelled=true;link.Waiting=false;
+                        int owned=OwnedPosition(f);
+                        if(f.Settings.SizingMode!="Fixed"||owned==0)
+                        {
+                            f.ExitCompleted=true;f.Following=false;CancelEntries(f);
+                            foreach(var waiting in links.Values.SelectMany(v=>v).Where(x=>x.Follower==f&&x.Exit&&x.Waiting&&x.Order==null&&x.Group==null)) { waiting.Cancelled=true;waiting.Waiting=false; }
+                        }
                         bool protectedElsewhere=links.Values.SelectMany(v=>v).Any(x=>x.Follower==f&&x.Exit&&x!=link&&x.Order!=null&&!Order.IsTerminalState(x.Order.OrderState)&&!x.Cancelled);
-                        if(OwnedPosition(f)!=0&&!protectedElsewhere&&!f.Flattening)Lock(f,"Protective exit terminal with uncovered exposure — manual review required"+(UnprotectedLots(f)>0?" — "+UnprotectedText(f):""));
+                        if(owned!=0&&!protectedElsewhere&&!f.Flattening)
+                        {
+                            // Only the leader's explicit withdrawal of an unfilled partial
+                            // limit target is routine. Lost stops, full-size protection,
+                            // unexpected cancellation and rejection still lock the account.
+                            bool withdrawnTarget=f.Settings.SizingMode=="Fixed"&&eventState==OrderState.Cancelled&&
+                                link.CancellationRequested&&link.Latest.State==OrderState.Cancelled&&link.Latest.Type==OrderType.Limit&&
+                                link.ObservedFilled==0&&leaderLedger.Filled(link.Latest.Id)==0&&link.RequestedQuantity>0&&
+                                Math.Max(link.Desired,link.ReservedQuantity)<Math.Abs((long)owned);
+                            if(withdrawnTarget)log(f.Account.Name+": partial limit target cancelled — "+UnprotectedText(f));
+                            else Lock(f,"Protective exit terminal with uncovered exposure — manual review required"+(UnprotectedLots(f)>0?" — "+UnprotectedText(f):""));
+                        }
                     }
                     if(!link.Exit&&snapshot.Filled>prior&&f.ExitDroppedNothingToClose&&link.EntrySequence<f.ExitDroppedAtSequence&&!f.Flattening&&!f.Latch.Locked)Lock(f,"Entry fill arrived AFTER the leader exit was ignored as 'nothing to close' — no copied exit covers it; manual recovery required; coverage not established"+(UnprotectedLots(f)>0?" — "+UnprotectedText(f):""));
                     if(!link.Exit&&snapshot.Filled>prior&&f.ExitCompleted){f.LateEntryCoverageWarning=true;Lock(f,LateEntryReason+(UnprotectedLots(f)>0?" — "+UnprotectedText(f):""));}
@@ -3213,7 +3869,8 @@ namespace NinjaTrader.NinjaScript.AddOns.Kinfx
                 if(eventState==OrderState.Rejected&&!(link==null&&f.KnownHistory(order,eventState,snapshot.ProviderId,snapshot.Filled))) Lock(f,"Follower order rejected — review protection"); // rebuilt rejected history is not a new rejection
                 CheckRisk(f);
                 // An amend received before Submit acceptance must be applied after the captured ACK.
-                if(link!=null&&!link.Exit&&link.AcceptanceConfirmed&&link.Desired!=link.RequestedQuantity)Change(link);
+                if(firstAck&&!link.Exit&&link.AcceptanceConfirmed&&link.DesiredSpec!=null&&link.SubmittedSpec!=null&&
+                    !link.DesiredSpec.Matches(link.SubmittedSpec.Quantity,link.SubmittedSpec.LimitPrice,link.SubmittedSpec.StopPrice))Change(link);
                 MaintainProtection(f);
                 }
                 finally { Interlocked.Decrement(ref pendingFollowerCallbacks);if(capturedAccount!=null){Interlocked.Increment(ref capturedAccount.AppliedCallbacks);ReconcileGroups(capturedAccount);MaintainProtection(capturedAccount);} ReconcileCloseEvidence(); }
@@ -3231,40 +3888,35 @@ namespace NinjaTrader.NinjaScript.AddOns.Kinfx
         }
         void MaintainProtection(EngineAccount f)
         {
+            if(DryRun)return;
             ReconcileGroups(f);
-            if(suppressNew||f.Flattening)return;
+            if(f.Flattening)return;
             foreach(var link in links.Values.SelectMany(x=>x).Where(x=>x.Follower==f && x.Waiting && !x.Cancelled && (!x.Exit||!f.ExitCompleted||CertifiedWaitingProtection(x))).ToArray())
-            {try{Submit(link,"Delayed exit error: ");}catch(Exception ex){link.Waiting=false;Lock(f,"Delayed exit error: "+ex.Message);}}
+            {try{Submit(link,"Delayed exit error: ");}catch(Exception ex){link.Waiting=false;Lock(f,"Delayed exit error: "+LogExport.Detail(ex));}}
             foreach(var link in links.Values.SelectMany(x=>x).Where(x=>x.Follower==f && x.Exit && x.Order!=null && !x.Cancelled && !Order.IsTerminalState(x.Order.OrderState)).ToArray())
-            {try{Change(link,"Protection resize error: ");}catch(Exception ex){Lock(f,"Protection resize error: "+ex.Message);}}
+            {try{Change(link,"Protection resize error: ");}catch(Exception ex){Lock(f,"Protection resize error: "+LogExport.Detail(ex));}}
         }
         // evidence=false (leader disconnect, follower still connected): authorization lock without an open-evidence hold. Exposure still blocks
         // Stop through CanClose (Clean) and ReconcileCloseEvidence; a disconnected follower or a non-durable lock still holds the session.
         // Real NT 2026-10-21: a flat session could not Stop after a leader disconnect.
-        void Lock(EngineAccount f,string reason,bool evidence=true)
+        void Lock(EngineAccount f,string reason,bool evidence=true,string code=NotifyPrefs.Lock)
         {
+            if(DryRun){log("DRY RUN would lock "+f.Account.Name+": "+reason);return;}
             if(evidence){ f.EvidenceUnresolved=true; ledgerUnresolved=true; f.EvidenceReason=reason; }
-            if(!f.Latch.Locked) { f.Latch.Locked=true; f.Latch.Reason=reason; PersistLock(f); if(persistenceFailed.Contains(f))ledgerUnresolved=true; log(f.Account.Name+" LOCK: "+f.Latch.Reason+". Coverage not established; manual reconciliation may be required."); }
+            if(!f.Latch.Locked) { f.Latch.Locked=true; f.Latch.Reason=reason; PersistLock(f); if(persistenceFailed.Contains(f))ledgerUnresolved=true; Emit(code,"Lock","Lock",f.Account.Name,f.Account.Name+" LOCK: "+f.Latch.Reason+". Coverage not established; manual reconciliation may be required."); }
             f.Following=false; CancelEntries(f);
             Publish(f);
         }
         void PersistLock(EngineAccount f)
         {
             try { durableLock(f.Account.Name,f.Latch.Reason); }
-            catch(Exception ex) { persistenceFailed.Add(f); BlockEntries(); f.Latch.Reason="PERSISTENCE FAILURE — lock not durable; manual recovery required: "+ex.Message+" | "+f.Latch.Reason; log(f.Account.Name+": "+f.Latch.Reason); }
+            catch(Exception ex) { persistenceFailed.Add(f); BlockEntries(); f.Latch.Reason="PERSISTENCE FAILURE — lock not durable; manual recovery required: "+LogExport.Detail(ex)+" | "+f.Latch.Reason; log(f.Account.Name+": "+f.Latch.Reason); }
         }
         // A Position update that trails the order fill by a few milliseconds is normal. Only a divergence that outlives this window is unknown exposure.
         static readonly TimeSpan PositionLagGrace=TimeSpan.FromSeconds(3);
         internal static TimeSpan FlattenConfirmTimeout=TimeSpan.FromSeconds(20);
         // How long a copier exit may stay live on a follower that is already flat before the lock names it (rival 1.7.1.0 lesson: a fill there opens a NEW position).
         internal static TimeSpan LiveExitOnFlatGrace=TimeSpan.FromSeconds(10);
-        bool FlatConfirmable(EngineAccount f)
-        {
-            if(!Connected(f.Account)||!Clean(f.Account,instrument)||HasPendingEntryWork(f)||Volatile.Read(ref pendingFollowerCallbacks)!=0)return false;
-            if(links.Values.SelectMany(v=>v).Any(x=>x.Follower==f&&(x.SubmissionInFlight||x.ChangesInFlight>0)))return false;
-            var last=f.FlattenAcceptedUtc; if(f.LastFillUtc>last)last=f.LastFillUtc; if(f.LastOrderEventUtc>last)last=f.LastOrderEventUtc;
-            return DateTime.UtcNow-last>PositionLagGrace;
-        }
         void ConfirmFlat(EngineAccount f)
         {
             int raw=OwnedPosition(f); f.FlatOffset-=raw;
@@ -3279,23 +3931,13 @@ namespace NinjaTrader.NinjaScript.AddOns.Kinfx
             // Provider evidence now shows this account flat with nothing working, so it can no longer hold the session open. The risk latch is NOT touched:
             // a locked account stays locked and OFF until the user unlocks it (real NT 2026-10-14: Stop stayed refused after Flatten all until NT restarted).
             if(f.EvidenceUnresolved){f.EvidenceUnresolved=false;f.EvidenceReason=null;log(f.Account.Name+": confirmed flat clears its open-evidence hold; lock kept ("+(f.Latch.Locked?f.Latch.Reason:"not locked")+")");}
-            flattenConfirmations[f]="Confirmed flat";
             RecomputeDisablePending(f);
             log(f.Account.Name+": Flat confirmed (position 0, nothing working) — OFF; re-follow explicitly to copy again");
             ReconcileCloseEvidence();
         }
         void CheckRisk(EngineAccount f)
         {
-            if(f.Flattening)
-            {
-                // A user Flat is confirmed ONLY by provider evidence: the call returned (did not throw), Position is 0, nothing is working, and the account has been quiet longer
-                // than the position-lag grace. Then the ledger is credited once (FlatOffset), the account stays OFF and must be re-followed explicitly. Until then entries/exits for it stay blocked.
-                // If the provider has not shown flat within FlattenConfirmTimeout the account locks for manual review; a thrown Flatten locks at once (see flattenDone) and is never retried.
-                if(f.FlattenAcceptedUtc!=DateTime.MinValue&&FlatConfirmable(f))ConfirmFlat(f);
-                else if(DateTime.UtcNow-f.FlattenRequestedUtc>FlattenConfirmTimeout)
-                { flattenConfirmations[f]="Awaiting provider flat / order confirmation"; Lock(f,"Flatten unconfirmed — no concurrent recovery exits authorized; verify provider state manually before explicit abandonment"); }
-                else if(!flattenConfirmations.ContainsKey(f)||flattenConfirmations[f]=="Requested")flattenConfirmations[f]=f.FlattenAcceptedUtc==DateTime.MinValue?"Requested":"Awaiting provider flat / order confirmation";
-            }
+            if(DryRun){Publish(f);return;}
             if(!f.Flattening)
             {
                 Order[] actual; lock(f.Account.Orders)actual=f.Account.Orders.ToArray();
@@ -3306,7 +3948,7 @@ namespace NinjaTrader.NinjaScript.AddOns.Kinfx
                 // A copier exit still live on a FLAT follower long after the last fill: if it fills it opens a new position. Name it; never retry the cancel.
                 if(position==0&&(DateTime.UtcNow-f.LastFillUtc)>LiveExitOnFlatGrace&&links.Values.SelectMany(v=>v).Any(x=>x.Follower==f&&x.Exit&&x.Order!=null&&!Order.IsTerminalState(x.Order.OrderState)&&(x.Order.OrderState!=OrderState.Initialized||x.Order.Filled>0)))
                 {const string why="Exit order still working on a FLAT account — if it fills it opens a NEW position; cancel it in NinjaTrader";if(f.EvidenceReason!=why)Lock(f,why);}
-                if(Volatile.Read(ref pendingFollowerCallbacks)<=1&&position!=0&&(execution==0||Math.Sign(position)!=Math.Sign(execution)||Math.Abs((long)position)>Math.Abs((long)execution))&&(DateTime.UtcNow-f.LastFillUtc)>PositionLagGrace)Lock(f,"Position diverges from owned execution ledger — manual recovery required");
+                if(Volatile.Read(ref pendingFollowerCallbacks)<=1&&position!=0&&(execution==0||Math.Sign(position)!=Math.Sign(execution)||Math.Abs((long)position)>Math.Abs((long)execution))&&(DateTime.UtcNow-f.LastFillUtc)>PositionLagGrace)Lock(f,"Position diverges from owned execution ledger — manual recovery required",true,NotifyPrefs.Divergence);
             }
             double raw=f.Account.Get(AccountItem.RealizedProfitLoss,f.Account.Denomination)+f.Account.Get(AccountItem.UnrealizedProfitLoss,f.Account.Denomination);
             double equity=f.Account.Get(AccountItem.NetLiquidation,f.Account.Denomination);
@@ -3316,14 +3958,14 @@ namespace NinjaTrader.NinjaScript.AddOns.Kinfx
             if(settings.LocalTrail && settings.TrailDistance>0) settings.Floor=Math.Max(settings.Floor,f.HighWater-settings.TrailDistance);
             bool was=f.Latch.Locked;
             RiskPolicy.Evaluate(settings,f.Latch,raw-f.Settings.Baseline,equity,Connected(f.Account));
-            if(!was&&f.Latch.Locked){PersistLock(f);log(f.Account.Name+" LOCK: "+f.Latch.Reason+". Local guard only; coverage not established.");}
+            if(!was&&f.Latch.Locked){PersistLock(f);Emit(!Connected(f.Account)?NotifyPrefs.Disconnect:NotifyPrefs.Limit,"Lock","Lock",f.Account.Name,f.Account.Name+" LOCK: "+f.Latch.Reason+". Local guard only; coverage not established.");}
             if(f.Latch.Locked) { f.Following=false; CancelEntries(f); }
-            if(!was&&f.Latch.Locked&&f.Settings.FlatOnLimit&&!f.LimitFlattenSent&&(f.Latch.Reason=="Target hit"||f.Latch.Reason=="Daily loss"))
+            if(f.Latch.Locked&&f.Settings.FlatOnLimit&&!f.LimitFlattenSent&&!f.Flattening&&Position(f.Account,instrument)!=0&&(f.Latch.Reason=="Target hit"||f.Latch.Reason=="Daily loss"))
             {
                 f.LimitFlattenSent=true; // one request per session, whatever happens next
                 log(f.Account.Name+": "+f.Latch.Reason+" with Flat on limit ON — one Flatten request for "+instrument.FullName+", never retried");
                 var target=f.Account;var inst=instrument;
-                worker.Post(()=>{ if(attached&&!f.Flattening&&Position(target,inst)!=0)Flatten(new[]{target},inst); });
+                FlattenAccount(target,inst,executionMode);
             }
             Publish(f);
         }
@@ -3342,12 +3984,48 @@ namespace NinjaTrader.NinjaScript.AddOns.Kinfx
             bool coverageUnknown=links.Values.SelectMany(v=>v).Any(x=>x.Follower==f&&x.Exit&&x.Order!=null&&!Order.IsTerminalState(x.ObservedState)&&!x.AcceptanceConfirmed);
             if(coverageUnknown)reason=(string.IsNullOrEmpty(reason)?"":reason+" | ")+"Protective coverage unknown — requested, provider acceptance unconfirmed; no retry / chase";
             double realized=f.Account.Get(AccountItem.RealizedProfitLoss,f.Account.Denomination), unrealized=f.Account.Get(AccountItem.UnrealizedProfitLoss,f.Account.Denomination);
-            telemetry(new AccountTelemetry {Name=f.Account.Name,Baseline=f.Settings.Baseline,Currency=f.Account.Denomination.ToString(),Connection=Connected(f.Account)?"Connected":"Disconnected",Pnl=realized+unrealized-f.Settings.Baseline,Equity=f.Account.Get(AccountItem.NetLiquidation,f.Account.Denomination),Realized=realized,Unrealized=unrealized,Sod=f.Account.Get(AccountItem.SodLiquidatingValue,f.Account.Denomination),HighWater=f.HighWater,Position=Position(f.Account,instrument),Direction=Position(f.Account,instrument)>0?"Long":Position(f.Account,instrument)<0?"Short":"Flat",Following=following,ExitCompleted=!following&&f.ExitCompleted,FollowGeneration=generation,ProcessedFollowGeneration=processed,SessionGeneration=session,DisablePending=pending,Locked=locked,Reason=reason,Paused=paused,State=locked||coverageUnknown?reason:pending?"OFF — cancellation pending":!following?"OFF / exits managed":paused||!armed?"Paused / exits managed":"Active"});
+            f.Latest=new AccountTelemetry {DryRun=DryRun,TradeCycleId=f.TradeCycleId,Flattening=f.Flattening,Owned=OwnedPosition(f),Unprotected=UnprotectedLots(f),Name=f.Account.Name,Baseline=f.Settings.Baseline,Currency=f.Account.Denomination.ToString(),Connection=Connected(f.Account)?"Connected":"Disconnected",Pnl=realized+unrealized-f.Settings.Baseline,Equity=f.Account.Get(AccountItem.NetLiquidation,f.Account.Denomination),Realized=realized,Unrealized=unrealized,Sod=f.Account.Get(AccountItem.SodLiquidatingValue,f.Account.Denomination),HighWater=f.HighWater,Position=Position(f.Account,instrument),Direction=Position(f.Account,instrument)>0?"Long":Position(f.Account,instrument)<0?"Short":"Flat",Following=following,ExitCompleted=!following&&f.ExitCompleted,FollowGeneration=generation,ProcessedFollowGeneration=processed,SessionGeneration=session,DisablePending=pending,Locked=locked,Reason=reason,Paused=paused,State=locked||coverageUnknown?reason:pending?"OFF — cancellation pending":!following?"OFF / exits managed":paused||!armed?"Paused / exits managed":"Active"};
+            telemetry(f.Latest);
         }
         public void Poll()
         {
             if(Interlocked.Exchange(ref pollPending,1)!=0)return;
-            if(!worker.Post(()=>{ try { if(attached) { if(!Connected(leader)){entries=false;pauseOnly=false;foreach(var f in followers)Lock(f,"Leader disconnected — no catch-up",!Connected(f.Account));} foreach(var f in followers)try {CheckRisk(f);MaintainProtection(f);}catch(Exception ex){Lock(f,"Telemetry error: "+ex.Message);} } } finally {Interlocked.Exchange(ref pollPending,0);} }))Interlocked.Exchange(ref pollPending,0); // refused by a stopped mailbox: do not leave the flag stuck
+            if(!worker.Post(()=>{
+                try
+                {
+                    ReviewFlatten();
+                    if(!attached)return;
+                    if(!Listable(leader)||leader.Connection!=leaderConnection||leader.Name!=leaderKey)
+                    {BlockEntries();foreach(var f in followers)Lock(f,"Leader disconnected — no catch-up",!Connected(f.Account),NotifyPrefs.Disconnect);}
+                    foreach(var f in followers)
+                    {
+                        try {CheckRisk(f);MaintainProtection(f);TryAutoRefollow(f);}
+                        catch(Exception ex){Lock(f,"Telemetry error: "+LogExport.Detail(ex));}
+                    }
+                }
+                finally{Interlocked.Exchange(ref pollPending,0);}
+            }))Interlocked.Exchange(ref pollPending,0);
+        }
+        void Rearm(EngineAccount f)
+        {
+            lock(identityGate)foreach(var id in identities.Values)f.Ignored.Add(id);
+            if(f.ExitCompleted)f.TradeCycleId++;
+            f.ExitCompleted=false;f.ExitDroppedNothingToClose=false;f.ManualOff=false;f.Following=true;
+        }
+        void TryAutoRefollow(EngineAccount f)
+        {
+            if(!f.Settings.AutoRefollow||!f.ExitCompleted||f.ManualOff||f.Following||f.Paused||f.Latch.Locked||
+                f.Flattening||f.DisablePending||f.ProviderFaulted||f.EvidenceUnresolved||f.AllocationUncertain||
+                !entries||ProviderCallsInFlight!=0||!Listable(f.Account)||!Listable(leader)||!Clean(leader,instrument)||
+                !Clean(f.Account,instrument)||OwnedPosition(f)!=0||HasPendingEntryWork(f)||
+                links.Values.SelectMany(v=>v).Any(x=>x.Follower==f&&x.Order!=null&&!Order.IsTerminalState(x.ObservedState)))return;
+            lock(controlGate)
+            {
+                if(!entries||f.ManualOff||f.Paused||f.FollowGeneration!=f.ProcessedFollowGeneration||
+                    leaderCaptured!=leaderApplied||f.CapturedCallbacks!=f.AppliedCallbacks)return;
+                Rearm(f);
+            }
+            Publish(f);log(f.Account.Name+": Auto re-follow enabled for the next trade");
         }
         void CancelEntries(EngineAccount f)
         {
@@ -3357,8 +4035,7 @@ namespace NinjaTrader.NinjaScript.AddOns.Kinfx
             foreach(var link in links.Values.SelectMany(x=>x).Where(x=>x.Follower==f&&!x.Exit).ToArray())
             {
                 link.Cancelled=true; link.Waiting=false;
-                if(link.Order!=null&&!Order.IsTerminalState(link.ObservedState)&&!Order.IsTerminalState(link.Order.OrderState)&&!link.CancellationRequested)
-                    { link.CancellationRequested=true; var eo=link.Order; Dispatch(f,()=>f.Account.Cancel(new[]{eo}),err=>{ if(err!=null) { link.CancellationRequested=false; f.DisablePending=true; Lock(f,"Entry cancellation unresolved: "+err.Message); } },"Cancel entry (OFF)"); }
+                RequestCancel(link,"Entry cancellation unresolved: ");
             }
             RecomputeDisablePending(f);
             } finally { f.Cancelling=false; }
@@ -3374,7 +4051,7 @@ namespace NinjaTrader.NinjaScript.AddOns.Kinfx
         {
             var f=followerView.FirstOrDefault(x=>x.Account.Name==accountName); if(f==null)return -1;
             int request;
-            lock(controlGate) { request=++f.FollowGeneration; if(!enabled)f.Following=false; }
+            lock(controlGate) { request=++f.FollowGeneration; if(!enabled){f.ManualOff=true;f.Following=false;} }
             bool accepted=worker.Post(()=>
             {
                 if(!attached||!followers.Contains(f))return;
@@ -3384,7 +4061,7 @@ namespace NinjaTrader.NinjaScript.AddOns.Kinfx
                 lock(controlGate)
                 {
                     if(request!=f.FollowGeneration)return;
-                    if(clean) { lock(identityGate)foreach(var id in identities.Values)f.Ignored.Add(id); f.ExitCompleted=false; f.ExitDroppedNothingToClose=false; f.Following=true; }
+                    if(clean&&!f.Paused&&!f.Following)Rearm(f);
                     f.ProcessedFollowGeneration=request;
                 }
                 if(!clean)log(accountName+": Follow refused — clean, connected, unlocked session required");
@@ -3395,7 +4072,12 @@ namespace NinjaTrader.NinjaScript.AddOns.Kinfx
             if(!accepted){lock(controlGate)f.ProcessedFollowGeneration=Math.Max(f.ProcessedFollowGeneration,request);}
             return request;
         }
-        public void PauseAccount(string name,bool paused) { worker.Post(()=>{var f=followers.FirstOrDefault(x=>x.Account.Name==name);if(f!=null){f.Paused=paused;Publish(f);}}); }
+        public void PauseAccount(string name,bool paused)
+        {
+            var f=followerView.FirstOrDefault(x=>x.AccountKey==name);if(f==null)return;
+            lock(controlGate){f.Paused=paused;f.PauseGeneration++;}
+            worker.Post(()=>{if(followers.Contains(f))Publish(f);});
+        }
         void BlockEntries() { lock(controlGate) { ++controlGeneration; entries=false; pauseOnly=false; } }
         public bool CanResume { get { return attached && !entries && pauseOnly && !disposed; } }
         public void GuardedPause()
@@ -3413,7 +4095,7 @@ stateChanged(attached,"GUARDED PAUSE — no new entries; existing lifecycle + ne
                 if(disposed||!attached)why="no managed session";
                 else if(entries)why="entries are already on";
                 else if(!pauseOnly||request!=Volatile.Read(ref controlGeneration))why="entries were stopped by a safety block, not by a pause; Stop when flat, then Start";
-                else if(suppressNew||ledgerUnresolved||persistenceFailed.Count>0)why="flatten / unresolved execution evidence / persistence failure";
+                else if(PendingFlatten||ledgerUnresolved||persistenceFailed.Count>0)why="flatten / unresolved execution evidence / persistence failure";
                 else if(!Connected(leader))why="leader disconnected";
                 else if(links.Count+tombstones.Count>=10000)why="session history bound reached";
                 else if(followers.Any(f=>f.AllocationUncertain||f.ProviderFaulted||f.Flattening))why="a follower has an unresolved provider fault or flatten";
@@ -3440,7 +4122,7 @@ stateChanged(attached,"GUARDED PAUSE — no new entries; existing lifecycle + ne
             {
                 // Already detached (for example StopFlat, then Dispose): the session is closed, report success but do not run the detach side effects a second time.
                 if(!attached)return true;
-                if(pendingFollowerCallbacks!=0||providerCallsInFlight!=0||ledgerUnresolved)return false;
+                if(PendingFlatten||pendingFollowerCallbacks!=0||providerCallsInFlight!=0||ledgerUnresolved)return false;
                 entries=false;attached=false;Interlocked.Increment(ref sessionGeneration);followerView=new EngineAccount[0];
             }
             FinishDetach();return true;
@@ -3454,94 +4136,225 @@ stateChanged(attached,"GUARDED PAUSE — no new entries; existing lifecycle + ne
         {
             if(leader!=null&&leaderHandler!=null)leader.OrderUpdate-=leaderHandler;
             foreach(var f in followers)if(followerHandler!=null)f.Account.OrderUpdate-=followerHandler;
+            followers.Clear();links.Clear();tombstones.Clear();lastFlatten=null;persistenceFailed.Clear();
+            leaderHandler=null;followerHandler=null;leaderConnection=null;leaderKey=null;
+            lock(identityGate){identities.Clear();providerIdentities.Clear();wrapperProviderIds.Clear();preSubmitProviderIds.Clear();}
+            leader=null;instrument=null;sessionAccounts=new Account[0];ledgerUnresolved=false;pauseOnly=false;
+            DisposeDispatchers();executionMode=ExecutionMode.Standard;
             SessionOwnership.Release(this);stateChanged(false,"DISARMED — explicit Start required");
         }
-        public void Flatten(Account[] targets,Instrument inst)
+        int outstandingFlatten;
+        public bool PendingFlatten { get{return Volatile.Read(ref outstandingFlatten)>0;} }
+        public bool CanUnlock(string name)
+        {return !attached&&!PendingFlatten&&!RequiresReconciliation(name)&&!SessionOwnership.Owned("account:"+name);}
+        public bool RequiresReconciliation(string name)
+        {return Snapshot.Reconciliation.Any(i=>i.AccountKey==name);}
+        public void FlattenAccount(Account target,Instrument inst,ExecutionMode mode,bool includeLeader=false)
+        {Flatten(new[]{target},inst,mode,includeLeader);}
+        public void FlattenSelected(IEnumerable<Account> selected,Instrument inst,ExecutionMode mode,bool includeLeader=false)
+        {Flatten(selected==null?null:selected.ToArray(),inst,mode,includeLeader);}
+        public void FlattenManagedFollowers(ExecutionMode mode,bool includeLeader=false)
         {
-            // Unconditional external-Account hold, even with KINFX_OFFLINE_FAKE defined. Only the explicit KINFX_SIM_TEST build lifts it, and then only for Simulator / Playback.
-#if !KINFX_SIM_TEST
-            if(typeof(Account).Assembly!=typeof(CopierEngine).Assembly)
-            { BlockEntries();log("PUBLIC ALPHA SAFETY HOLD — Flatten blocked for ALL providers, including Sim / Playback. Trading DISABLED.");return; }
-#endif
-#if !KINFX_OFFLINE_FAKE && !KINFX_SIM_TEST
-            BlockEntries();log("ALL-ACCOUNT SAFETY HOLD — Flatten blocked for every account. No trading actions authorized.");return;
-#else
-#if KINFX_SIM_TEST
-            // SIM TEST BUILD: one Live / null / unknown-provider account refuses the WHOLE request; nothing is flattened, not even the Sim accounts in it.
-            if(targets!=null)targets=(Account[])targets.Clone();
-            if(inst==null){ log("SIM TEST: Flatten refused — no instrument. Nothing was sent."); return; }
-            if(!SimScope(targets)){ log("SIM TEST: Flatten refused — scope contains a non-Simulator/Playback or missing account. Nothing was sent."); return; }
-#endif
-            // Per-account Flat: when the scope holds only FOLLOWERS of a live session, nothing about the leader changes, so the other followers keep copying; only the targeted
-            // accounts are switched OFF and blocked. A scope that includes the leader (or any session-less call) keeps the old rule: block ALL new copies during the request.
-            var leaderNow=leader; bool followerOnly=attached&&targets!=null&&leaderNow!=null&&!targets.Contains(leaderNow);
-            if(!followerOnly){BlockEntries();suppressNew=true;} // block ALL new copies during the flatten request.
-            bool flattenAccepted=worker.Post(()=>
-            {
-                if(followerOnly&&!attached)followerOnly=false;
-                if(!followerOnly&&!suppressNew){BlockEntries();suppressNew=true;}
-                if(!SessionOwnership.Acquire(targets.Select(a=>"account:"+a.Name),this)){if(!followerOnly)suppressNew=false;log("Flatten blocked: another copier owns an account in this scope.");return;}
-                if(attached && targets.Contains(leader) && followers.Any(f=>!targets.Contains(f.Account) && !Clean(f.Account,instrument)))
-                {suppressNew=false;log("Flatten leader blocked: other managed followers still have exposure/working orders. Include all managed followers or flatten followers first.");return;}
-                // Never a second Flatten for an account whose earlier Flatten is still unconfirmed: on the provider a second close while the first is in flight
-                // can close the same lots twice and open a reverse position. That account is dropped from this request; it waits for confirmation or manual abandonment.
-                var pending=followers.Where(f=>f.Flattening&&targets.Contains(f.Account)).Select(f=>f.Account).ToArray();
-                foreach(var p in pending)log(p.Name+": Flatten already in progress — not sent again; wait for confirmation or check NinjaTrader");
-                if(pending.Length>0){targets=targets.Where(a=>!pending.Contains(a)).ToArray();if(targets.Length==0){if(!followerOnly)suppressNew=false;if(!attached)SessionOwnership.Release(this);return;}}
-                foreach(var f in followers.Where(f=>targets.Contains(f.Account)))
-                {
-                    lock(controlGate){ f.Flattening=true; f.Following=false; f.FlattenRequestedUtc=DateTime.UtcNow; f.FlattenAcceptedUtc=DateTime.MinValue; }
-                    flattenConfirmations[f]="Requested";
-                    CancelEntries(f); Publish(f);
-                }
-                stateChanged(attached,"FLATTEN requested — new entries blocked; verify flat status");
-                foreach(var account in targets)
-                {
-                    if(!Sim(account)) {log("LIVE FLATTEN BLOCKED "+account.Name);continue;}
-                    var target=account; var tf=followers.FirstOrDefault(x=>x.Account==target);
-                    Action<Exception> flattenDone=ex=>
-                    {
-                        if(ex==null){if(tf!=null)tf.FlattenAcceptedUtc=DateTime.UtcNow;log("Flatten request: "+target.Name+" / "+inst.FullName+" — verify flat, retry manually if error");return;}
-                        BlockEntries(); // a thrown Flatten is an uncertain state: whatever the scope, stop new copies engine-wide (guarded pause); never retried.
-                        if(tf!=null) { flattenConfirmations[tf]="Request threw — provider acceptance unknown"; Lock(tf,"Flatten acceptance uncertain — existing protection retained; duplicate reductions blocked until explicit provider reconciliation: "+ex.Message); }
-                        log("FLATTEN FAILED "+target.Name+": "+ex.Message);
-                    };
-                    // A follower's Flatten goes through ITS dispatcher so it can never overtake a Submit/Change/Cancel already queued for the same account.
-                    if(tf!=null)Dispatch(tf,()=>target.Flatten(new[]{inst}),flattenDone,"Flatten "+inst.FullName);
-                    else {
-#if KINFX_SIM_TEST
-                        // No follower dispatcher for this account (the leader): the direct call must honour dry run too.
-                        if(dryRun){ log("DRY RUN would send to "+target.Name+": Flatten "+inst.FullName); flattenDone(null); continue; }
-#endif
-                        try { target.Flatten(new[]{inst}); flattenDone(null); } catch(Exception ex) { flattenDone(ex); } }
-                }
-                if(attached)suppressNew=false; // selected followers excluded; unflattened followers still need new protective exits.
-                if(followerOnly)log("Flat requested for "+targets.Length+" follower account(s); other accounts keep copying.");
-                if(!attached)SessionOwnership.Release(this);
-            });
-            // Refused by a stopped mailbox: nothing will run to clear the flag, and nothing reached an account.
-            if(!flattenAccepted){if(!followerOnly)suppressNew=false;log("Flatten refused: copier is stopped; no request was sent.");}
-#endif
+            if(!attached)return;
+            var targets=followerView.Select(f=>f.Account).ToList();
+            if(includeLeader)targets.Add(leader);
+            Flatten(targets.ToArray(),instrument,mode,includeLeader);
         }
-        // Manual provider reconciliation acknowledgement, NOT an autonomous timeout/retry.
-        // A late provider close remains possible: broker acceptance cannot be retracted by this acknowledgement.
-        public void AcknowledgeFlattenAbandoned(string accountName)
+        public void Flatten(Account[] targets,Instrument inst,ExecutionMode mode,bool includeLeader=false)
         {
-            worker.Post(()=>
+            if(mode==null||inst==null||string.IsNullOrWhiteSpace(inst.FullName)||targets==null||targets.Length==0)
+            {log("Flatten refused: no accounts or instrument.");return;}
+            var frozen=(Account[])targets.Clone();
+            if(frozen.Any(a=>!Listable(a)||string.IsNullOrWhiteSpace(a.Name))||frozen.Select(a=>a.Name).Distinct().Count()!=frozen.Length)
+            {log("Flatten refused: invalid, duplicate or disconnected account.");return;}
+            var scope=frozen.Select(a=>new {Target=a,a.Name,a.Connection}).ToArray();
+            var generation=SessionGeneration;string contract=inst.FullName;
+            if(mode.DryRun)
             {
-                var f=followers.FirstOrDefault(x=>x.Account.Name==accountName);
-                if(f==null||!f.Flattening)return;
-                var known=new HashSet<Order>(links.Values.SelectMany(v=>v).Where(x=>x.Follower==f&&x.Order!=null).Select(x=>x.Order));
-                if(!Connected(f.Account)||HasPendingEntryWork(f)||ExposureOrders(f).Any(o=>o.Instrument!=null&&o.Instrument.FullName==instrument.FullName&&!Order.IsTerminalState(o.OrderState)&&!known.Contains(o)&&!Inert(f,o)))
-                { log(accountName+": flatten abandonment refused — in-flight / unknown working orders remain");return; }
-                int actual=Position(f.Account,instrument),owned=OwnedPosition(f);
-                if(actual==0||actual!=owned){log(accountName+": flatten abandonment refused — exposure evidence unresolved");return;}
-                flattenConfirmations[f]="Manually abandoned after provider reconciliation; late close risk remains";
-                f.Flattening=false; Lock(f,"Manual flatten abandonment — entries locked; only explicit leader exits managed, no autonomous protection / provider guarantee");MaintainProtection(f);
+                foreach(var x in scope)log("DRY RUN would send to "+x.Name+": Flatten "+contract);
+                return;
+            }
+            if(disposed||attached&&(DryRun||instrument==null||instrument.FullName!=contract||!includeLeader&&frozen.Contains(leader)))
+            {log("Flatten refused: session mode, leader or instrument mismatch.");return;}
+            // Veto queued entries immediately, even if the worker is still inside CreateOrder.
+            lock(controlGate)
+            {
+                foreach(var f in followerView.Where(f=>frozen.Contains(f.Account))){f.ManualOff=true;f.Following=false;}
+                if(attached&&frozen.Contains(leader))BlockEntries();
+            }
+            Interlocked.Increment(ref outstandingFlatten);
+            if(!worker.Post(()=>{
+                try
+                {
+                    if(disposed||generation!=SessionGeneration||inst.FullName!=contract||attached&&(DryRun||
+                        frozen.Contains(leader)&&(leader.Connection!=leaderConnection||leader.Name!=leaderKey)||
+                        followers.Any(f=>frozen.Contains(f.Account)&&(f.Account.Name!=f.AccountKey||f.Connection!=f.Account.Connection)))||
+                        scope.Any(x=>!Listable(x.Target)||x.Target.Name!=x.Name||x.Target.Connection!=x.Connection||
+                            attached&&sessionAccounts.Any(a=>a.Name==x.Name&&a!=x.Target)))
+                    {log("Flatten refused: session or account changed.");return;}
+                    if(attached&&frozen.Contains(leader)&&followers.Any(f=>!frozen.Contains(f.Account)&&!Clean(f.Account,instrument)))
+                    {log("Flatten leader blocked: other managed followers still have exposure/working orders.");return;}
+                    foreach(var x in scope.Where(x=>flatten.Find(x.Name)!=null))
+                        log(x.Name+": Flatten already in progress — not sent again");
+                    var fresh=scope.Where(x=>flatten.Find(x.Name)==null).ToArray();
+                    if(!SessionOwnership.Acquire(fresh.Select(x=>"account:"+x.Name),this))
+                    {log("Flatten blocked: another copier owns an account in this scope.");return;}
+                    foreach(var x in fresh)BeginFlatten(x.Target,inst,mode);
+                }
+                finally{Interlocked.Decrement(ref outstandingFlatten);}
+            }))Interlocked.Decrement(ref outstandingFlatten);
+        }
+        void BeginFlatten(Account target,Instrument inst,ExecutionMode mode)
+        {
+            var f=followers.FirstOrDefault(x=>x.Account==target);
+            var r=flatten.Begin(target,inst,f,SessionGeneration,mode);
+            Interlocked.Increment(ref outstandingFlatten);
+            if(f!=null)
+            {
+                lock(controlGate){f.Flattening=true;f.ManualOff=true;f.Following=false;}
+                CancelEntries(f);
+                r.Dispatcher=f.Dispatcher;
+            }
+            else
+            {
+                r.Dispatcher=NewDispatcher();
+                r.Observer=(sender,args)=>{
+                    if(args.Order!=null&&args.Order.Instrument!=null&&args.Order.Instrument.FullName==r.Item.InstrumentKey)
+                        Interlocked.Exchange(ref r.LastCallbackTicks,DateTime.UtcNow.Ticks);
+                };
+                target.OrderUpdate+=r.Observer;
+            }
+            r.Item.State=FlattenState.Dispatching;
+            Interlocked.Increment(ref providerCallsInFlight);
+            if(!r.Dispatcher.Post(()=>{
+                Exception error=null;
+                try
+                {
+                    if(disposed||mode.DryRun||r.Item.SessionGeneration!=SessionGeneration||!Listable(target)||
+                        target.Name!=r.Item.AccountKey||target.Connection!=r.Connection||inst.FullName!=r.Item.InstrumentKey)
+                        throw new InvalidOperationException("Flatten authorization changed");
+                    target.Flatten(new[]{inst});
+                }
+                catch(Exception ex){error=ex;}
+                if(!worker.Post(()=>FlattenReturned(r,error)))Interlocked.Decrement(ref providerCallsInFlight);
+            }))FlattenReturned(r,new InvalidOperationException("Flatten dispatcher unavailable"));
+            if(f!=null)Publish(f);
+        }
+        void FlattenReturned(FlattenCoordinator.Request r,Exception error)
+        {
+            Interlocked.Decrement(ref providerCallsInFlight);
+            r.DispatchComplete=true;
+            var i=r.Item;i.LastEvidenceUtc=DateTime.UtcNow;
+            if(error!=null)
+            {
+                i.State=FlattenState.AcceptanceUnknown;i.Reason="Flatten acceptance uncertain — verify provider state manually";
+                if(attached)BlockEntries();
+                if(r.Follower!=null)Lock(r.Follower,i.Reason+"; existing protection retained; duplicate reductions blocked until explicit provider reconciliation: "+LogExport.Detail(error));
+                Emit(NotifyPrefs.FlattenUnknown,"Error","Order",i.AccountKey,"FLATTEN FAILED "+i.AccountKey+": "+LogExport.Detail(error),i.RequestId);
+            }
+            else
+            {
+                if(i.State==FlattenState.Dispatching)i.State=FlattenState.AwaitingEvidence;
+                Emit("FlattenRequested","Order","Order",i.AccountKey,"Flatten request: "+i.AccountKey+" / "+i.InstrumentKey+" — verify flat",i.RequestId);
+            }
+            ReadEvidence(r);
+        }
+        bool ReadEvidence(FlattenCoordinator.Request r)
+        {
+            var i=r.Item;var f=r.Follower;var a=r.Target;
+            long frontier=Interlocked.Read(ref r.LastCallbackTicks);
+            i.Position=Position(a,r.Instrument);i.Owned=f==null?0:OwnedPosition(f);
+            lock(a.Orders)i.WorkingOrders=a.Orders.Count(o=>BlocksStart(o,r.Instrument));
+            i.Connected=Listable(a)&&a.Name==i.AccountKey&&a.Connection==r.Connection;
+            i.ProviderCalls=ProviderCallsInFlight;
+            i.PendingCallbacks=Volatile.Read(ref pendingFollowerCallbacks)+Volatile.Read(ref leaderCaptured)-Volatile.Read(ref leaderApplied);
+            var last=f==null?new DateTime(frontier,DateTimeKind.Utc):f.LastOrderEventUtc;
+            if(last>i.LastEvidenceUtc)i.LastEvidenceUtc=last;
+            return r.DispatchComplete&&i.SessionGeneration==SessionGeneration&&i.Connected&&i.ProviderCalls==0&&i.PendingCallbacks==0&&
+                frontier==Interlocked.Read(ref r.LastCallbackTicks)&&
+                (f==null||Volatile.Read(ref f.CapturedCallbacks)==Volatile.Read(ref f.AppliedCallbacks)&&!HasPendingEntryWork(f)&&
+                    !links.Values.SelectMany(v=>v).Any(x=>x.Follower==f&&(x.SubmissionInFlight||x.ChangesInFlight>0||
+                        x.Order!=null&&(!Order.IsTerminalState(x.ObservedState)&&Order.IsTerminalState(x.Order.OrderState)||x.ObservedFilled!=x.Order.Filled))));
+        }
+        bool VerifiedFlat(FlattenCoordinator.Request r)
+        {
+            var f=r.Follower;
+            return ReadEvidence(r)&&r.Item.Position==0&&r.Item.WorkingOrders==0&&DateTime.UtcNow-r.Item.LastEvidenceUtc>PositionLagGrace&&
+                (f==null||!links.Values.SelectMany(v=>v).Any(x=>x.Follower==f&&x.Order!=null&&!Order.IsTerminalState(x.ObservedState)))&&
+                Clean(r.Target,r.Instrument)&&ProviderCallsInFlight==0&&Volatile.Read(ref pendingFollowerCallbacks)==0&&
+                (f==null?Interlocked.Read(ref r.LastCallbackTicks)<=r.Item.LastEvidenceUtc.Ticks:
+                    Volatile.Read(ref f.CapturedCallbacks)==Volatile.Read(ref f.AppliedCallbacks));
+        }
+        void ReviewFlatten()
+        {
+            foreach(var r in flatten.Pending.ToArray())
+            {
+                if(VerifiedFlat(r)&&r.Item.State==FlattenState.AwaitingEvidence){EndFlatten(r,true);continue;}
+                if((r.Item.State==FlattenState.AwaitingEvidence||r.Item.State==FlattenState.Dispatching)&&DateTime.UtcNow-r.Item.RequestedUtc>FlattenConfirmTimeout)
+                {
+                    r.Item.State=FlattenState.ManualReconciliation;
+                    r.Item.Reason="Flatten unconfirmed — no concurrent recovery exits authorized; verify provider state manually before explicit abandonment";
+                    if(r.Follower!=null)Lock(r.Follower,r.Item.Reason);
+                    Emit(NotifyPrefs.FlattenUnknown,"Error","Order",r.Item.AccountKey,r.Item.Reason,r.Item.RequestId);
+                }
+            }
+        }
+        void EndFlatten(FlattenCoordinator.Request r,bool confirmed)
+        {
+            var f=r.Follower;var i=r.Item;
+            if(confirmed)
+            {
+                i.State=FlattenState.ConfirmedFlat;
+                if(f!=null){ConfirmFlat(f);Publish(f);}
+                else log(i.AccountKey+": Flat confirmed");
+            }
+            else if(f!=null)
+            {
+                f.Flattening=false;
+                Lock(f,"Manual flatten abandonment — entries locked; only explicit leader exits managed, no autonomous protection / provider guarantee");
+                MaintainProtection(f);
+            }
+            if(r.Observer!=null)
+            {
+                r.Target.OrderUpdate-=r.Observer;
+                lock(dispatchers)dispatchers.Remove(r.Dispatcher);
+                r.Dispatcher.Dispose();
+            }
+            i.Reason=confirmed?"Confirmed flat":"Manually abandoned after provider reconciliation";
+            lastFlatten=i.Copy();
+            flatten.End(r);
+            if(!sessionAccounts.Contains(r.Target))SessionOwnership.Release("account:"+i.AccountKey,this);
+            Interlocked.Decrement(ref outstandingFlatten);
+            ReconcileCloseEvidence();
+        }
+        // Bind operator confirmation to the request visible when the button was pressed.
+        public void AcknowledgeFlattenConfirmed(string accountName){Acknowledge(accountName,true);}
+        public void AcknowledgeFlattenAbandoned(string accountName){Acknowledge(accountName,false);}
+        void Acknowledge(string accountName,bool confirmed)
+        {
+            var seen=Snapshot.Reconciliation.FirstOrDefault(i=>i.AccountKey==accountName);
+            if(seen==null)return;
+            worker.Post(()=>{
+                var r=flatten.Find(accountName);
+                if(r==null||r.Item.RequestId!=seen.RequestId)return;
+                if(confirmed)
+                {
+                    if(!VerifiedFlat(r)){log(accountName+": verified flat refused — evidence not settled");return;}
+                }
+                else
+                {
+                    var f=r.Follower;
+                    if(!ReadEvidence(r)||r.Item.Position==0||f!=null&&r.Item.Position!=r.Item.Owned)
+                    {log(accountName+": flatten abandonment refused — exposure evidence unresolved");return;}
+                    if(f==null?r.Item.WorkingOrders>0:ExposureOrders(f).Any(o=>BlocksStart(o,r.Instrument)&&FindFollowerLink(f,o,o.OrderId)==null))
+                    {log(accountName+": flatten abandonment refused — working orders remain");return;}
+                }
+                EndFlatten(r,confirmed);
             });
         }
         public bool CanClose()
         {
+            if(PendingFlatten||ProviderCallsInFlight!=0)return false;
             if(!attached)return true;
             int session=Volatile.Read(ref sessionGeneration);Account[] accounts=sessionAccounts;
             if(Volatile.Read(ref pendingFollowerCallbacks)!=0||Volatile.Read(ref providerCallsInFlight)!=0||ledgerUnresolved||instrument==null)return false;
@@ -3589,7 +4402,7 @@ stateChanged(attached,"GUARDED PAUSE — no new entries; existing lifecycle + ne
         public double Equity { get; set; }
         public double CashBalance {get;set;}=double.NaN;
         public string CurrencyCode {get{return string.IsNullOrWhiteSpace(Currency)?"CCY?":MonitorSummary.IsoCode(Currency);}}
-        public string BalanceText {get{return (Connection=="Connected"||Connection=="Synthetic")&&RiskPolicy.Finite(CashBalance)?MonitorSummary.Money(CashBalance,Currency):"\u2014";}}
+        public string BalanceText {get{return (Connection=="Connected"||Connection=="Synthetic")&&RiskPolicy.Finite(CashBalance)?MonitorSummary.Money(CashBalance,ShowCurrency?Currency:""):"\u2014";}}
         // Tooltip of the balance cell, in the picked language. {3} stays empty: the amount already carries its currency symbol.
         public string BalanceDetail {get{return Lang.F("CashValue · {0} · {1}\nNetLiquidation (net equity, NOT cash balance): {2} {3}\nAccount.Get reports provider values; currency argument does not convert. Dash = unavailable/disconnected. Synthetic rows are not broker data.",Name,BalanceText,(Connection=="Connected"||Connection=="Synthetic")&&RiskPolicy.Finite(Equity)?MonitorSummary.Money(Equity,Currency):"\u2014","");}}
         public double Realized { get; set; }
@@ -3622,7 +4435,7 @@ stateChanged(attached,"GUARDED PAUSE — no new entries; existing lifecycle + ne
         internal PositionSnap ObservedSnap;
         internal PositionSnap Observe(string instrument,bool connected,bool contractsVerified,bool readSucceeded,int signedQty,bool hasAverage,double average,DateTime nowUtc)
         {
-            var snap=new PositionSnap{Instrument=instrument??"",Connected=connected,ContractsVerified=contractsVerified,Ratio=Settings==null?double.NaN:Settings.Ratio,MaxContracts=Settings==null?0:Settings.MaxContracts,SignedQuantity=signedQty};
+            var snap=new PositionSnap{Sizing=Settings,Instrument=instrument??"",Connected=connected,ContractsVerified=contractsVerified,Ratio=Settings==null?double.NaN:Settings.Ratio,MaxContracts=Settings==null?0:Settings.MaxContracts,SignedQuantity=signedQty};
             if(readSucceeded&&contractsVerified)
             {
                 evidence=PositionConsistency.Note(evidence,signedQty,hasAverage,average,nowUtc);
@@ -3657,8 +4470,9 @@ stateChanged(attached,"GUARDED PAUSE — no new entries; existing lifecycle + ne
             if(latestFollowSession==t.SessionGeneration&&t.FollowGeneration<latestFollowGeneration)return false;
             latestFollowSession=t.SessionGeneration;latestFollowGeneration=t.FollowGeneration;
             Pnl=t.Pnl;Equity=t.Equity;Realized=t.Realized;Unrealized=t.Unrealized;Sod=t.Sod;Position=t.Position;Connection=t.Connection;Status=t.State;Paused=t.Paused;ExitClosed=t.ExitCompleted&&!t.Following&&!t.Locked;if(t.Following)UserFlattened=false;
+            FlattenPending=t.Flattening;
             if(t.Locked&&!Latch.Locked){Latch.Locked=true;Latch.Reason=t.Reason;}
-            Settings.HighWater=t.HighWater;Settings.Baseline=t.Baseline;Settings.BaselineSet=true;
+            if(!t.DryRun){Settings.HighWater=t.HighWater;Settings.Baseline=t.Baseline;Settings.BaselineSet=true;}
             if(t.ProcessedFollowGeneration==latestFollowGeneration)SyncFollowing(t.Following,t.DisablePending);else Changed();return true;
         }
         public bool CopyAtm {get{return Settings.CopyAtm;}set{Settings.CopyAtm=value;Changed();}}
@@ -3668,16 +4482,41 @@ stateChanged(attached,"GUARDED PAUSE — no new entries; existing lifecycle + ne
         public bool ExitClosed {get;private set;}
         // Set when the user confirmed a Flat / Flatten for this account; cleared once the engine reports it following again. Auto re-follow skips it.
         public bool UserFlattened {get;set;}
-        public string OnDivergence {get{return Settings.OnDivergence;}set{if(!DivergenceChoice.IsValid(value))throw new ArgumentException(Lang.T("On divergence must be Notify or FlattenOnce"));Settings.OnDivergence=value;Changed();}}
-        public bool CanFlat {get{return Role!="Leader"&&CanFollow&&Connection!="Disconnected"&&DashboardSafety.CanExecute("flattenSelected");}}
+        public string OnDivergence {get{return Settings.OnDivergence;}set{if(!DivergenceChoice.IsValid(value))throw new ArgumentException(Lang.T("Divergence must lock and notify"));Settings.OnDivergence=value;Changed();}}
+        internal bool FlattenPending;
+        internal bool ShowCurrency=true,Editable=true,Managed,SessionAttached,SessionPaused,SessionFault,Demo;
+        public bool CanEdit {get{return Editable;}}
+        public bool CanTick {get{return !Demo&&CanFollow&&(!SessionAttached||Managed)&&!Latch.Locked&&!DisablePending&&!FlattenPending;}}
+        public bool CanPause {get{return !Demo&&Managed&&!Latch.Locked;}}
+        public string PauseLabel {get{return Lang.T(Paused?"Resume":"Pause");}}
+        public string DisplayName
+        {
+            get
+            {
+                string alias=string.IsNullOrWhiteSpace(Alias)?ColumnPrefs.DefaultAlias(Name):Alias;
+                string tail=Name!=null&&Name.Length>=4?Name.Substring(Name.Length-4):Name;
+                return string.IsNullOrEmpty(tail)||alias.EndsWith(tail,StringComparison.Ordinal)?alias:alias+" · "+tail;
+            }
+        }
+        public string Firm {get{return !string.IsNullOrEmpty(Group)?Group:Preset=="Custom"?Lang.T("Other"):Preset.Split('/')[0].Trim();}}
+        public string RuntimeSummary {get{return Lang.T("Observed Baseline")+"  "+(Settings.BaselineSet?Settings.Baseline.ToString("N2"):"—")+"\n"+
+            Lang.T("Local High-Water")+"  "+Settings.HighWater.ToString("N2")+"\n"+Lang.T("Lock / Reconciliation")+"  "+
+            (FlattenPending?Lang.T("Pending"):Latch.Locked?Lang.Show(Latch.Reason):StateText);}}
+        public string SignedQty {get{return Position.ToString("+0;-0;0",CultureInfo.InvariantCulture);}}
+        public int FixedQty {get{return Settings.FixedQuantity;}}
+        public string CapText {get{return Lang.T(Settings.CapBehavior);}}
+        public string SizeText {get{return Role=="Leader"?"—":Lang.F("{0} · max {1}",Settings.SizingMode=="Fixed"?Lang.F("Fix {0}",FixedQty):RatioText+"×",MaxContracts);}}
+        public string PnlText {get{return MonitorSummary.Money(Pnl,ShowCurrency?Currency:"");}}
+        public Brush PnlInk {get{return PnlSign==0?DashboardView.Ink:PnlSign>0?DashboardView.Good:DashboardView.Bad;}}
+        public bool CanFlat {get{return !Demo&&Role!="Leader"&&CanFollow&&Connection!="Disconnected"&&Account!=null&&!FlattenPending;}}
         public bool CanFollow {get{return Role!="Leader"&&(Account!=null?CopierEngine.Listable(Account):Connection=="Synthetic");}}
         public Brush ConnLight {get{return Connection=="Connected"?DashboardView.Good:Connection=="Disconnected"?DashboardView.Bad:Connection=="Synthetic"||Connection=="Connecting"?DashboardView.Warn:DashboardView.Off;}}
         public Brush StateLight {get{return Latch.Locked||Status=="Telemetry error"?DashboardView.Bad:Paused||Status=="Target hit"||(Status??"").IndexOf("pause",StringComparison.OrdinalIgnoreCase)>=0?DashboardView.Warn:Status=="Active"?DashboardView.Good:DashboardView.Off;}}
         public string AccountPrefix {get{string n=Name??"";return n.Length>12?n.Substring(0,n.Length-4):n;}}
         public string AccountSuffix {get{string n=Name??"";return n.Length>12?n.Substring(n.Length-4):"";}}
         public string StateText {get{return Lang.T(StateLabel);}}
-        public string StateLabel {get{return DisablePending?"Cancelling":FollowPending?"Rechecking":Latch.Locked?"Locked":Status=="Telemetry error"?"Error":Paused?"Paused":Role=="Leader"?"Leader":Status=="Active"&&Enabled?"Copying":Connection=="Disconnected"?"Offline":Status=="Demo only"?"Demo":ExitClosed?"Closed":Enabled?"Selected":"Off";}}
-        public Brush StateInk {get{return DisablePending?DashboardView.Warn:Latch.Locked||Status=="Telemetry error"?DashboardView.Bad:StateLabel=="Copying"?DashboardView.Good:Paused?DashboardView.Warn:DashboardView.Muted;}}
+        public string StateLabel {get{return FlattenPending?"Pending":DisablePending?"Cancelling":FollowPending?"Rechecking":Latch.Locked?"Locked":Status=="Telemetry error"||SessionFault&&Enabled?"Error":Paused||SessionPaused&&Enabled?"Paused":Role=="Leader"?"Leader":Status=="Active"&&Enabled?"Copying":Connection=="Disconnected"?"Offline":Status=="Demo only"?"Demo":ExitClosed?"Closed":Enabled?"Selected":"Off";}}
+        public Brush StateInk {get{return DisablePending?DashboardView.Warn:Latch.Locked||Status=="Telemetry error"?DashboardView.Bad:StateLabel=="Copying"?DashboardView.Good:StateLabel=="Error"?DashboardView.Bad:StateLabel=="Paused"||FlattenPending?DashboardView.Warn:DashboardView.Muted;}}
         // Advisory only (never blocks). Reference lot size is the dashboard's current reference; see SettingsAdvice.
         internal static int AdviceReferenceLots=2;
         public string Advice {get{return SettingsAdvice.For(Settings,Role,AdviceReferenceLots);}}
@@ -3726,947 +4565,1113 @@ stateChanged(attached,"GUARDED PAUSE — no new entries; existing lifecycle + ne
         public event PropertyChangedEventHandler PropertyChanged;
         public void Changed() {var h=PropertyChanged;if(h!=null)h(this,new PropertyChangedEventArgs(""));}
     }
-    public sealed class DashboardView : Grid
+    // Local resources only. Never replace the host's theme or application styles.
+    internal static class CopierTheme
     {
-        public readonly ObservableCollection<AccountRow> Rows=new ObservableCollection<AccountRow>();
-        public DataGrid AccountGrid, RiskGrid;
-        public TabControl Sections;
-        internal ComboBox LeaderBox;
-        internal TextBox InstrumentBox, LogBox;
-        internal Button StartButton, ResumeButton, RefollowButton;
-        internal void ShowRefollow(int n){if(RefollowButton!=null){RefollowButton.Content=n>0?Lang.F("Re-follow closed accounts ({0})",n):Lang.T("Re-follow closed accounts");RefollowButton.IsEnabled=n>0&&SessionAttached&&DashboardSafety.CanExecute("refollow");}}
-        // Shown only while the engine reports a resumable guarded pause (set by the tab every tick).
-        internal void ShowResume(bool canResume){if(ResumeButton!=null){ResumeButton.Visibility=canResume?Visibility.Visible:Visibility.Collapsed;ResumeButton.IsEnabled=canResume&&DashboardSafety.CanExecute("resume");}}
-        internal TextBlock StatusText,SessionText,FollowCountText;
-        internal ComboBox LanguageBox;
-        // Returns true if the language was applied (the owner refuses while a session is attached).
-        internal Func<string,bool> LanguageChanging;
-        internal CheckBox ShowLive;CheckBox groupBox;
-#if KINFX_SIM_TEST
-        internal CheckBox DryRunBox;
-#endif
-        internal Action<string> Command;
-        internal Action<AccountRow,bool> PauseRow;
-        internal Action<AccountRow> RowSettings;
-        internal Action<AccountRow,bool> FollowRow;
-        // Per-account Flat: one account, one click. The tab confirms (names the account and instrument) before anything is sent.
-        internal Action<AccountRow> FlatRow;
-        // "Ask before" switches (Settings tab). Ticked = the confirmation window is shown. Unlock and every risk warning are always asked and have no switch.
-        internal CheckBox AskStartBox, AskFlatOneBox, AskFlattenBox;
-        // Email alerts (Settings page). The tab loads / saves notify.txt and sends; the view only edits a draft.
-        internal TextBox NotifyToBox;internal readonly Dictionary<string,CheckBox> NotifyKindBoxes=new Dictionary<string,CheckBox>(StringComparer.Ordinal);
-        internal Action<NotifyPrefs.Settings> NotifySave;internal Action<NotifyPrefs.Settings> NotifyTest;internal TextBlock NotifyStatus;
-        internal NotifyPrefs.Settings NotifyDraft()
+        static Brush ColorOf(string hex)
         {
-            var s=new NotifyPrefs.Settings{To=NotifyToBox==null?"":NotifyToBox.Text.Trim()};
-            foreach(var kv in NotifyKindBoxes)if(kv.Value.IsChecked==true)s.On.Add(kv.Key);
-            return s;
+            var brush=(SolidColorBrush)new BrushConverter().ConvertFromString(hex);
+            brush.Freeze();return brush;
         }
-        internal void ShowNotify(NotifyPrefs.Settings s)
+        internal static readonly Brush Canvas=ColorOf("#0B0D10"), Surface=ColorOf("#111419"), SurfaceRaised=ColorOf("#171B21"),
+            Input=ColorOf("#0E1115"), Hover=ColorOf("#20262E"), Selected=ColorOf("#29251C"), Border=ColorOf("#303640"),
+            TextPrimary=ColorOf("#F2F4F7"), TextSecondary=ColorOf("#ADB6C2"), TextMuted=ColorOf("#8994A3"),
+            Gold=ColorOf("#E7BC67"), DarkInk=ColorOf("#12100B"), Emerald=ColorOf("#42D6A0"), Amber=ColorOf("#F0B451"),
+            Crimson=ColorOf("#FF667A"), Neutral=ColorOf("#8792A2");
+        internal static FontFamily Font { get { return new FontFamily(Lang.Current=="zh"?"Microsoft JhengHei UI":
+            Lang.Current=="ja"?"Yu Gothic UI":Lang.Current=="ko"?"Malgun Gothic":"Segoe UI"); } }
+        internal static readonly FontFamily Mono=new FontFamily("Consolas");
+        internal static FrameworkElementFactory Node<T>(FrameworkElementFactory parent=null,string name=null)
         {
-            if(s==null||NotifyToBox==null)return;NotifyToBox.Text=s.To;
-            foreach(var kv in NotifyKindBoxes)kv.Value.IsChecked=s.On.Contains(kv.Key);
+            var n=new FrameworkElementFactory(typeof(T));
+            if(name!=null)n.Name=name;
+            if(parent!=null)parent.AppendChild(n);
+            return n;
         }
-        void BuildNotifySection(Panel host)
+        static Binding Parent(string path)
+        {return new Binding(path){RelativeSource=RelativeSource.TemplatedParent,Mode=BindingMode.OneWay};}
+        static FrameworkElementFactory Frame()
         {
-            var box=new Border{Background=Panel,BorderBrush=Line,BorderThickness=new Thickness(1),CornerRadius=new CornerRadius(7),Padding=new Thickness(12,8,12,8),Margin=new Thickness(0,0,0,10),Tag="notifySection"};
-            var body=new StackPanel();body.Children.Add(Text(Lang.T("Email alerts (through NinjaTrader's email share service)"),12,Muted));
-            var row=new WrapPanel{Margin=new Thickness(0,6,0,0)};
-            NotifyToBox=Input("",220);NotifyToBox.Tag="notifyTo";NotifyToBox.ToolTip=Lang.T("Send alerts to this address · empty = off");System.Windows.Automation.AutomationProperties.SetName(NotifyToBox,Lang.T("Alert email address"));
-            row.Children.Add(Labeled(Lang.T("To"),NotifyToBox));
-            foreach(var kind in NotifyPrefs.Kinds)
-            {
-                var cb=new CheckBox{Template=PlainCheckTemplate(),Content=Lang.T(NotifyPrefs.Label(kind)),Foreground=Muted,Margin=new Thickness(0,6,10,0),Tag="notify:"+kind};
-                System.Windows.Automation.AutomationProperties.SetName(cb,Lang.T("Email alert")+": "+Lang.T(NotifyPrefs.Label(kind)));
-                NotifyKindBoxes[kind]=cb;row.Children.Add(cb);
-            }
-            row.Children.Add(TextToolFree(Lang.T("Save"),Lang.T("Save the email alert settings"),"notifySave",()=>{var cb=NotifySave;if(cb!=null)cb(NotifyDraft());}));
-            row.Children.Add(TextToolFree(Lang.T("Send test"),Lang.T("Send one test mail now through NinjaTrader's default email share service"),"notifyTest",()=>{var cb=NotifyTest;if(cb!=null)cb(NotifyDraft());}));
-            body.Children.Add(row);
-            NotifyStatus=Text(Lang.T("Set up an email share service in NinjaTrader: Tools > Options > General > Share services. KINFX stores no password. Alerts never place, change or cancel orders."),11,Muted);NotifyStatus.TextWrapping=TextWrapping.Wrap;NotifyStatus.Margin=new Thickness(0,6,0,0);NotifyStatus.Tag="notifyStatus";
-            body.Children.Add(NotifyStatus);
-            box.Child=body;host.Children.Add(box);
-            ShowNotify(NotifyPrefs.Defaults());
-        }
-        internal Action<string,bool> AskChanged;
-        // ==== WP3 log page ====
-        internal DataGrid LogGrid;
-        internal ComboBox LogLevelBox, LogAccountBox;
-        internal TextBox LogSearchBox;
-        internal CheckBox LogPlainBox, LogAutoBox;
-        internal int LogUnseen;
-        internal Action ExportLog;   // tab writes the masked export file (allowed while attached)
-        internal Action ClearQueue;  // tab clears the in-memory queue (Clear log button)
-        readonly ObservableCollection<LogLine> logRows=new ObservableCollection<LogLine>();
-        ICollectionView logView;
-        TabItem logTab;
-        // Column visibility. The tab owns the file; the view only applies a set and reports a user change.
-        internal Action<HashSet<string>> ColumnsChanged;
-        HashSet<string> hiddenColumns=new HashSet<string>(StringComparer.Ordinal);
-        Panel columnsBarCopy, columnsBarRisk;
-        internal HashSet<string> HiddenColumns{get{return new HashSet<string>(hiddenColumns,StringComparer.Ordinal);}}
-        internal void ApplyColumns(HashSet<string> hidden)
-        {
-            hiddenColumns=new HashSet<string>((hidden??new HashSet<string>()).Where(x=>{int c=x.IndexOf(':');return c>0&&ColumnPrefs.CanHide(x.Substring(0,c),x.Substring(c+1));}),StringComparer.Ordinal);
-            foreach(var pair in new[]{Tuple.Create(ColumnPrefs.Copy,AccountGrid),Tuple.Create(ColumnPrefs.Risk,RiskGrid)})
-                if(pair.Item2!=null)foreach(var c in pair.Item2.Columns)c.Visibility=ColumnPrefs.Visible(pair.Item1,ColumnKey(c),hiddenColumns)?Visibility.Visible:Visibility.Collapsed;
-        }
-        internal void SetColumnVisible(string grid,string key,bool visible)
-        {
-            if(!ColumnPrefs.CanHide(grid,key))return;
-            var next=HiddenColumns;string id=grid+":"+key;if(visible)next.Remove(id);else next.Add(id);
-            ApplyColumns(next);var cb=ColumnsChanged;if(cb!=null)cb(HiddenColumns);
-        }
-        // One menu per grid: a tick per hideable column, plus "Show all". Opened from the Columns button and from a right-click on any column header.
-        ContextMenu ColumnMenu(string grid,DataGrid g)
-        {
-            var menu=new ContextMenu();
-            menu.Opened+=(s,e)=>
-            {
-                menu.Items.Clear();
-                foreach(var c in g.Columns)
-                {
-                    string key=ColumnKey(c);if(!ColumnPrefs.CanHide(grid,key))continue;
-                    var item=new MenuItem{Header=(c.Header as string)??key,IsCheckable=true,IsChecked=c.Visibility==Visibility.Visible,StaysOpenOnClick=true,Tag="col:"+grid+":"+key};
-                    // Checked / Unchecked, not Click: keyboard, UI Automation Toggle and mouse all change IsChecked, but only the mouse raises Click.
-                    string k=key;item.Checked+=(s2,e2)=>SetColumnVisible(grid,k,true);item.Unchecked+=(s2,e2)=>SetColumnVisible(grid,k,false);menu.Items.Add(item);
-                }
-                menu.Items.Add(new Separator());
-                var all=new MenuItem{Header=Lang.T("Show all columns"),Tag="col:"+grid+":*"};
-                all.Click+=(s2,e2)=>{var next=HiddenColumns;next.RemoveWhere(x=>x.StartsWith(grid+":",StringComparison.Ordinal));ApplyColumns(next);var cb=ColumnsChanged;if(cb!=null)cb(HiddenColumns);};
-                menu.Items.Add(all);
-                var note=new MenuItem{Header=Lang.T("Follow tick, state, Off / Flat, Qty and connection are always shown"),IsEnabled=false};menu.Items.Add(note);
-            };
-            return menu;
-        }
-        void AttachColumnMenu(string grid,DataGrid g,Panel bar)
-        {
-            var menu=ColumnMenu(grid,g);
-            var hs=new Style(typeof(DataGridColumnHeader),g.ColumnHeaderStyle);hs.Setters.Add(new Setter(FrameworkElement.ContextMenuProperty,menu));g.ColumnHeaderStyle=hs;
-            // Add to each column's own header style (keeps its tooltip setter first-level); wrap only a style that is already sealed.
-            foreach(var c in g.Columns)if(c.HeaderStyle!=null){if(!c.HeaderStyle.IsSealed)c.HeaderStyle.Setters.Add(new Setter(FrameworkElement.ContextMenuProperty,menu));else{var own=new Style(typeof(DataGridColumnHeader),c.HeaderStyle);own.Setters.Add(new Setter(FrameworkElement.ContextMenuProperty,menu));c.HeaderStyle=own;}}
-            Button b=null;b=Button(Lang.T("Columns"),()=>{menu.PlacementTarget=b;menu.Placement=PlacementMode.Bottom;menu.IsOpen=true;});
-            b.FontSize=12;b.Height=30;b.MinWidth=0;b.Padding=new Thickness(9,0,9,0);b.Margin=new Thickness(8,0,4,6);b.Tag="columns:"+grid;
-            string tip=Lang.T("Show or hide columns (also: right-click a column header). Saved for next time.");b.ToolTip=tip;System.Windows.Automation.AutomationProperties.SetName(b,tip);
-            bar.Children.Add(b);
-        }
-        internal ContextMenu ColumnMenuFor(string grid){var g=grid==ColumnPrefs.Copy?AccountGrid:RiskGrid;var hs=g.Columns.Select(c=>c.HeaderStyle).FirstOrDefault(x=>x!=null);if(hs==null)return null;foreach(var st in hs.Setters.OfType<Setter>())if(st.Property==FrameworkElement.ContextMenuProperty)return st.Value as ContextMenu;var bs=hs.BasedOn;while(bs!=null){foreach(var st in bs.Setters.OfType<Setter>())if(st.Property==FrameworkElement.ContextMenuProperty)return st.Value as ContextMenu;bs=bs.BasedOn;}return null;}
-        internal Action<int> AvgWarnChanged;
-        internal TextBox AvgWarnBox;
-        public int AvgWarnTicks { get; private set; } = DisplayPrefs.DefaultAvgWarnTicks;
-        public void SetAvgWarnTicks(int ticks){int n;if(!DisplayPrefs.TryParseTicks(ticks.ToString(CultureInfo.InvariantCulture),out n))return;AvgWarnTicks=n;if(AvgWarnBox!=null)AvgWarnBox.Text=n.ToString(CultureInfo.InvariantCulture);}
-        internal CheckBox AskBox(string kind){return kind==ConfirmPrefs.Start?AskStartBox:kind==ConfirmPrefs.FlatOne?AskFlatOneBox:kind==ConfirmPrefs.Flatten?AskFlattenBox:null;}
-        readonly ICollectionView view;
-        TextBox search;
-        ComboBox filter;
-        TextBlock summary,selection;TextBlock adviceLine,lockedLine;
-        TextBlock cardCopying,cardLocked,cardUnprotected,cardPnl;
-        StackPanel issuesLines;
-        ComboBox bulkField,bulkValueCombo;TextBox bulkValue;
-        readonly bool demo;
-        readonly List<Button> editButtons=new List<Button>(); Panel bulkBar;
-        bool editable=true;
-        public string SearchText {get{return search.Text;}set{search.Text=value;}}
-        public int VisibleCount {get{return view.Cast<AccountRow>().Count();}}
-        public int LockedCount {get{return Rows.Count(r=>r.Role!="Leader"&&r.Latch.Locked);}}
-        public string LockedText {get{int n=LockedCount;return n==0?"":Lang.F("● {0} LOCKED · check NinjaTrader, then review each reason",n);}}
-        public int AdviceCount {get{return Rows.Count(r=>r.Role!="Leader"&&r.Advice.Length>0);}}
-        public string AdviceText {get{int n=AdviceCount;return n==0?"":Lang.F("⚠ {0} account(s) with a settings note · hover State",n);}}
-        static Brush Brush(string c){var b=(Brush)new BrushConverter().ConvertFromString(c);b.Freeze();return b;}
-        public static readonly Brush Ink=Brush("#ECEAF1"),Muted=Brush("#AAA4B5"),Panel=Brush("#201E29"),Line=Brush("#35313F"),Accent=Brush("#D8C1A1"),Canvas=Brush("#17161F"),Good=Brush("#83C7A3"),Warn=Brush("#D8B87C"),Bad=Brush("#D98792"),Off=Brush("#00514C5C");
-        static TextBlock Text(string s,double size=12,Brush color=null){return new TextBlock{Text=s,FontSize=size,Foreground=color??Ink,VerticalAlignment=VerticalAlignment.Center};}
-        static Button Button(string s,Action action,bool primary=false)
-        {
-            var b=new Button{Style=new Style(typeof(Button)),MinWidth=0,MinHeight=0,FontSize=13,Content=s,Padding=new Thickness(12,6,12,6),Margin=new Thickness(0,0,6,0),Background=primary?Accent:Panel,Foreground=primary?Canvas:Ink,BorderBrush=Line,Cursor=System.Windows.Input.Cursors.Hand};
-            var t=new ControlTemplate(typeof(Button));var border=new FrameworkElementFactory(typeof(Border));border.SetValue(Border.CornerRadiusProperty,new CornerRadius(5));border.SetValue(Border.BackgroundProperty,new TemplateBindingExtension(Control.BackgroundProperty));border.SetValue(Border.BorderBrushProperty,new TemplateBindingExtension(Control.BorderBrushProperty));border.SetValue(Border.BorderThicknessProperty,new Thickness(1));
-            var content=new FrameworkElementFactory(typeof(ContentPresenter));content.SetValue(FrameworkElement.MarginProperty,new TemplateBindingExtension(Control.PaddingProperty));content.SetValue(FrameworkElement.HorizontalAlignmentProperty,HorizontalAlignment.Center);content.SetValue(FrameworkElement.VerticalAlignmentProperty,VerticalAlignment.Center);border.AppendChild(content);t.VisualTree=border;b.Template=t;
-            b.MouseEnter+=(o,e)=>b.BorderBrush=Accent;b.MouseLeave+=(o,e)=>b.BorderBrush=Line;b.GotKeyboardFocus+=(o,e)=>b.BorderBrush=Accent;b.LostKeyboardFocus+=(o,e)=>b.BorderBrush=Line;b.IsEnabledChanged+=(o,e)=>b.Opacity=b.IsEnabled?1:0.45;b.Click+=(o,e)=>action();return b;
-        }
-        Button Icon(string glyph,string tip,string tag,Action action,bool edits=false)
-        {
-            var b=Button(glyph,action);b.FontFamily=new FontFamily("Segoe Fluent Icons, Segoe MDL2 Assets");b.FontSize=15;b.Width=32;b.Height=30;b.Padding=new Thickness(0);b.ToolTip=tip;b.Tag=tag;
-            System.Windows.Automation.AutomationProperties.SetName(b,tip);ToolTipService.SetShowOnDisabled(b,true);
-            if(edits)editButtons.Add(b);return b;
-        }
-        // Text-labelled tool button for bulk actions: never reuses a glyph from Flatten / untick.
-        Button TextTool(string label,string tip,string tag,Action action)
-        {
-            var b=Button(label,action);b.FontSize=12;b.Height=30;b.MinWidth=0;b.Padding=new Thickness(9,0,9,0);b.Margin=new Thickness(0,0,4,0);b.ToolTip=tip;b.Tag=tag;
-            System.Windows.Automation.AutomationProperties.SetName(b,tip);ToolTipService.SetShowOnDisabled(b,true);editButtons.Add(b);return b;
-        }
-        // Text-labelled tool button that is NOT an edit button (stays enabled while a session is attached): log export.
-        Button TextToolFree(string label,string tip,string tag,Action action)
-        {
-            var b=Button(label,action);b.FontSize=12;b.Height=30;b.MinWidth=0;b.Padding=new Thickness(9,0,9,0);b.Margin=new Thickness(0,0,4,0);b.ToolTip=tip;b.Tag=tag;
-            System.Windows.Automation.AutomationProperties.SetName(b,tip);ToolTipService.SetShowOnDisabled(b,true);return b;
-        }
-        static TextBox Input(string text,double width){return new TextBox{Style=new Style(typeof(TextBox)),MinWidth=0,MinHeight=0,FontSize=13,Text=text,Width=width,Padding=new Thickness(8,5,8,5),Margin=new Thickness(0,0,8,0),Background=Panel,Foreground=Ink,BorderBrush=Line,VerticalContentAlignment=VerticalAlignment.Center};}
-        // Flat dark template for the drop-down arrow. WPF's default template paints a white / light-blue fill on hover and when disabled; NinjaTrader's own controls never do.
-        static ControlTemplate ComboToggleTemplate()
-        {
-            var t=new ControlTemplate(typeof(System.Windows.Controls.Primitives.ToggleButton));
-            var b=new FrameworkElementFactory(typeof(Border),"Face");b.SetValue(Border.BackgroundProperty,Panel);b.SetValue(Border.BorderBrushProperty,Line);b.SetValue(Border.BorderThicknessProperty,new Thickness(1));
-            var p=new FrameworkElementFactory(typeof(ContentPresenter));p.SetValue(FrameworkElement.HorizontalAlignmentProperty,HorizontalAlignment.Right);p.SetValue(FrameworkElement.VerticalAlignmentProperty,VerticalAlignment.Center);p.SetValue(FrameworkElement.MarginProperty,new Thickness(0,0,8,0));
-            b.AppendChild(p);t.VisualTree=b;
-            var hover=new Trigger{Property=UIElement.IsMouseOverProperty,Value=true};hover.Setters.Add(new Setter(Border.BorderBrushProperty,Accent,"Face"));t.Triggers.Add(hover);
-            var off=new Trigger{Property=UIElement.IsEnabledProperty,Value=false};off.Setters.Add(new Setter(Control.ForegroundProperty,Muted));t.Triggers.Add(off);
-            return t;
-        }
-        internal static ComboBox Combo(double width)
-        {
-            var c=new ComboBox{Style=new Style(typeof(ComboBox)),MinWidth=0,MinHeight=0,FontSize=13,Width=width,Margin=new Thickness(0,0,8,0),Padding=new Thickness(8,5,8,5),Background=Panel,Foreground=Ink,BorderBrush=Line};
-            var t=new ControlTemplate(typeof(ComboBox));var g=new FrameworkElementFactory(typeof(Grid));
-            var toggle=new FrameworkElementFactory(typeof(ToggleButton));toggle.SetValue(Control.BackgroundProperty,Panel);toggle.SetValue(Control.BorderBrushProperty,Line);toggle.SetValue(Control.ForegroundProperty,Ink);toggle.SetValue(ContentControl.ContentProperty,"▾");toggle.SetValue(Control.TemplateProperty,ComboToggleTemplate());toggle.SetValue(Control.HorizontalContentAlignmentProperty,HorizontalAlignment.Right);toggle.SetValue(Control.PaddingProperty,new Thickness(8,5,8,5));toggle.SetBinding(ToggleButton.IsCheckedProperty,new Binding("IsDropDownOpen"){RelativeSource=new RelativeSource(RelativeSourceMode.TemplatedParent),Mode=BindingMode.TwoWay});g.AppendChild(toggle);
-            var selected=new FrameworkElementFactory(typeof(ContentPresenter));selected.SetValue(FrameworkElement.MarginProperty,new Thickness(9,5,25,5));selected.SetValue(UIElement.IsHitTestVisibleProperty,false);selected.SetBinding(ContentPresenter.ContentProperty,new Binding("SelectionBoxItem"){RelativeSource=new RelativeSource(RelativeSourceMode.TemplatedParent)});g.AppendChild(selected);
-            var popup=new FrameworkElementFactory(typeof(Popup),"PART_Popup");popup.SetValue(Popup.PlacementProperty,PlacementMode.Bottom);popup.SetValue(Popup.AllowsTransparencyProperty,true);popup.SetBinding(Popup.IsOpenProperty,new Binding("IsDropDownOpen"){RelativeSource=new RelativeSource(RelativeSourceMode.TemplatedParent)});
-            var border=new FrameworkElementFactory(typeof(Border));border.SetValue(Border.BackgroundProperty,Panel);border.SetValue(Border.BorderBrushProperty,Line);border.SetValue(Border.BorderThicknessProperty,new Thickness(1));border.SetBinding(FrameworkElement.MinWidthProperty,new Binding("ActualWidth"){RelativeSource=new RelativeSource(RelativeSourceMode.TemplatedParent)});var scroll=new FrameworkElementFactory(typeof(ScrollViewer));scroll.SetValue(FrameworkElement.MaxHeightProperty,300.0);scroll.AppendChild(new FrameworkElementFactory(typeof(ItemsPresenter)));border.AppendChild(scroll);popup.AppendChild(border);g.AppendChild(popup);t.VisualTree=g;c.Template=t;return c;
-        }
-        static Style TabStyle()
-        {
-            var s=new Style(typeof(TabItem));s.Setters.Add(new Setter(Control.ForegroundProperty,Muted));s.Setters.Add(new Setter(Control.BackgroundProperty,Canvas));s.Setters.Add(new Setter(Control.PaddingProperty,new Thickness(18,9,18,9)));
-            var t=new ControlTemplate(typeof(TabItem));var border=new FrameworkElementFactory(typeof(Border));border.SetValue(Border.BackgroundProperty,new TemplateBindingExtension(Control.BackgroundProperty));border.SetValue(Border.BorderBrushProperty,new TemplateBindingExtension(Control.BorderBrushProperty));border.SetValue(Border.BorderThicknessProperty,new Thickness(0,0,0,2));var p=new FrameworkElementFactory(typeof(ContentPresenter));p.SetValue(ContentPresenter.ContentSourceProperty,"Header");p.SetValue(FrameworkElement.MarginProperty,new TemplateBindingExtension(Control.PaddingProperty));border.AppendChild(p);t.VisualTree=border;s.Setters.Add(new Setter(Control.TemplateProperty,t));
-            var selected=new Trigger{Property=TabItem.IsSelectedProperty,Value=true};selected.Setters.Add(new Setter(Control.ForegroundProperty,Ink));selected.Setters.Add(new Setter(Control.BorderBrushProperty,Accent));selected.Setters.Add(new Setter(Control.BackgroundProperty,Panel));s.Triggers.Add(selected);return s;
-        }
-        static DataGrid GridTable()
-        {
-            var g=new DataGrid{AutoGenerateColumns=false,CanUserAddRows=false,CanUserDeleteRows=false,SelectionMode=DataGridSelectionMode.Extended,SelectionUnit=DataGridSelectionUnit.FullRow,EnableRowVirtualization=true,EnableColumnVirtualization=true,RowHeight=28,HeadersVisibility=DataGridHeadersVisibility.Column,Background=Canvas,Foreground=Ink,BorderBrush=Line,GridLinesVisibility=DataGridGridLinesVisibility.Horizontal,HorizontalGridLinesBrush=Brush("#292632"),AlternatingRowBackground=Brush("#1D1B25"),RowBackground=Canvas,FontSize=13,CanUserSortColumns=true,FrozenColumnCount=2};
-            VirtualizingPanel.SetVirtualizationMode(g,VirtualizationMode.Recycling);ScrollViewer.SetCanContentScroll(g,true);VirtualizingPanel.SetIsVirtualizingWhenGrouping(g,true);
-            var cell=new Style(typeof(DataGridCell));cell.Setters.Add(new Setter(Control.BorderThicknessProperty,new Thickness(0)));cell.Setters.Add(new Setter(Control.PaddingProperty,new Thickness(9,0,9,0)));cell.Setters.Add(new Setter(Control.ForegroundProperty,Ink));var sel=new Trigger{Property=DataGridCell.IsSelectedProperty,Value=true};sel.Setters.Add(new Setter(Control.BackgroundProperty,Brush("#383043")));sel.Setters.Add(new Setter(Control.ForegroundProperty,Ink));cell.Triggers.Add(sel);g.CellStyle=cell;
-            var row=new Style(typeof(DataGridRow));row.Setters.Add(new Setter(Control.ForegroundProperty,Ink));var hover=new Trigger{Property=UIElement.IsMouseOverProperty,Value=true};hover.Setters.Add(new Setter(Control.BackgroundProperty,Panel));row.Triggers.Add(hover);g.RowStyle=row;
-            var h=new Style(typeof(DataGridColumnHeader));h.Setters.Add(new Setter(Control.BackgroundProperty,Panel));h.Setters.Add(new Setter(Control.ForegroundProperty,Muted));h.Setters.Add(new Setter(Control.FontSizeProperty,12.0));h.Setters.Add(new Setter(Control.PaddingProperty,new Thickness(9,8,9,8)));h.Setters.Add(new Setter(Control.BorderBrushProperty,Line));h.Setters.Add(new Setter(Control.BorderThicknessProperty,new Thickness(0,0,0,1)));g.ColumnHeaderStyle=h;
-            var edit=new Style(typeof(TextBox));edit.Setters.Add(new Setter(Control.BackgroundProperty,Panel));edit.Setters.Add(new Setter(Control.ForegroundProperty,Ink));edit.Setters.Add(new Setter(Control.BorderBrushProperty,Accent));g.Resources[typeof(TextBox)]=edit;return g;
-        }
-        static readonly System.Runtime.CompilerServices.ConditionalWeakTable<DataGridColumn,string> ColumnKeys=new System.Runtime.CompilerServices.ConditionalWeakTable<DataGridColumn,string>();
-        // English key of a column header: widths and tests use it, so switching language cannot break layout.
-        internal static string ColumnKey(DataGridColumn c){string k;return ColumnKeys.TryGetValue(c,out k)?k:(c.Header as string)??"";}
-        static void Key(DataGridColumn c,string english){string old;if(ColumnKeys.TryGetValue(c,out old))ColumnKeys.Remove(c);ColumnKeys.Add(c,english);}
-        static void Header(DataGrid g,DataGridColumn c,string tip){var h=new Style(typeof(DataGridColumnHeader),g.ColumnHeaderStyle);h.Setters.Add(new Setter(FrameworkElement.ToolTipProperty,tip));c.HeaderStyle=h;}
-        static void Column(DataGrid g,string title,string path,double width,bool ro,string tip,string format=null,bool number=false)
-        {
-            var c=new DataGridTextColumn{Header=Lang.T(title),SortMemberPath=path.EndsWith("Text")?path.Substring(0,path.Length-4):path,Binding=new Binding(path){Mode=ro?BindingMode.OneWay:BindingMode.TwoWay,StringFormat=format,UpdateSourceTrigger=UpdateSourceTrigger.LostFocus,ValidatesOnExceptions=!ro,ConverterCulture=CultureInfo.InvariantCulture},Width=width,IsReadOnly=ro};
-            var s=new Style(typeof(TextBlock));s.Setters.Add(new Setter(FrameworkElement.VerticalAlignmentProperty,VerticalAlignment.Center));s.Setters.Add(new Setter(FrameworkElement.MarginProperty,new Thickness(9,0,9,0)));if(number){var hs=new Style(typeof(DataGridColumnHeader),g.ColumnHeaderStyle);hs.Setters.Add(new Setter(Control.HorizontalContentAlignmentProperty,HorizontalAlignment.Right));g.Resources["NumericHeader"]=hs;s.Setters.Add(new Setter(TextBlock.TextAlignmentProperty,TextAlignment.Right));s.Setters.Add(new Setter(TextBlock.FontFamilyProperty,new FontFamily("Consolas")));}if(path=="Pnl")PnlColors(s);if(path=="Alias")s.Setters.Add(new Setter(FrameworkElement.ToolTipProperty,new Binding("Name")));c.ElementStyle=s;Key(c,title);Header(g,c,tip);if(number){var hs=new Style(typeof(DataGridColumnHeader),c.HeaderStyle);hs.Setters.Add(new Setter(Control.HorizontalContentAlignmentProperty,HorizontalAlignment.Right));c.HeaderStyle=hs;}g.Columns.Add(c);
-        }
-        // P/L text colour (user request): profit green, loss red, zero / no data muted. Same theme colours as the state lamps.
-        internal static void PnlColors(Style s)
-        {
-            s.Setters.Add(new Setter(TextBlock.ForegroundProperty,Muted));
-            var up=new DataTrigger{Binding=new Binding("PnlSign"),Value=1};up.Setters.Add(new Setter(TextBlock.ForegroundProperty,Good));s.Triggers.Add(up);
-            var down=new DataTrigger{Binding=new Binding("PnlSign"),Value=-1};down.Setters.Add(new Setter(TextBlock.ForegroundProperty,Bad));s.Triggers.Add(down);
-        }
-        static void RatioColumn(DataGrid g)
-        {
-            var input=new FrameworkElementFactory(typeof(TextBox));input.SetValue(FrameworkElement.TagProperty,"rowRatio");input.SetValue(Control.BackgroundProperty,Panel);input.SetValue(Control.ForegroundProperty,Ink);input.SetValue(Control.BorderBrushProperty,Line);input.SetValue(Control.BorderThicknessProperty,new Thickness(1));input.SetValue(Control.PaddingProperty,new Thickness(4,1,4,1));input.SetValue(FrameworkElement.MarginProperty,new Thickness(4,1,4,1));input.SetValue(FrameworkElement.MinWidthProperty,0.0);input.SetValue(Control.FontSizeProperty,13.0);input.SetValue(TextBox.TextAlignmentProperty,TextAlignment.Right);input.SetValue(Control.VerticalContentAlignmentProperty,VerticalAlignment.Center);
-            string tip=Lang.T("Ratio for THIS account only · finite > 0 · follower qty = floor(leader qty × ratio) · locked while attached");
-            input.SetValue(FrameworkElement.ToolTipProperty,tip);input.SetValue(System.Windows.Automation.AutomationProperties.NameProperty,tip);
-            input.SetBinding(TextBox.TextProperty,new Binding("RatioText"){Mode=BindingMode.TwoWay,UpdateSourceTrigger=UpdateSourceTrigger.LostFocus,ValidatesOnExceptions=true});
-            var style=new Style(typeof(TextBox));var locked=new DataTrigger{Binding=new Binding("IsReadOnly"){RelativeSource=new RelativeSource(RelativeSourceMode.FindAncestor,typeof(DataGrid),1)},Value=true};locked.Setters.Add(new Setter(UIElement.IsEnabledProperty,false));style.Triggers.Add(locked);input.SetValue(FrameworkElement.StyleProperty,style);
-            var c=new DataGridTemplateColumn{Header=Lang.T("Ratio"),SortMemberPath="Ratio",Width=65,CellTemplate=new DataTemplate{VisualTree=input}};Header(g,c,tip);Key(c,"Ratio");g.Columns.Add(c);
-        }
-        // Flat dark template for ordinary labelled check boxes (Live (RO), Grp, Dry run, dialog options). WPF's default draws a pure-white square.
-        internal static ControlTemplate PlainCheckTemplate()
-        {
-            var t=new ControlTemplate(typeof(CheckBox));var row=new FrameworkElementFactory(typeof(StackPanel));row.SetValue(StackPanel.OrientationProperty,Orientation.Horizontal);row.SetValue(System.Windows.Controls.Panel.BackgroundProperty,Brush("#00000000"));
-            var box=new FrameworkElementFactory(typeof(Border),"Box");box.SetValue(FrameworkElement.WidthProperty,15.0);box.SetValue(FrameworkElement.HeightProperty,15.0);box.SetValue(FrameworkElement.VerticalAlignmentProperty,VerticalAlignment.Center);box.SetValue(Border.CornerRadiusProperty,new CornerRadius(3));box.SetValue(Border.BackgroundProperty,Canvas);box.SetValue(Border.BorderBrushProperty,Muted);box.SetValue(Border.BorderThicknessProperty,new Thickness(1));
-            var mark=new FrameworkElementFactory(typeof(TextBlock),"Mark");mark.SetValue(TextBlock.TextProperty,"✓");mark.SetValue(TextBlock.FontSizeProperty,11.0);mark.SetValue(TextBlock.ForegroundProperty,Canvas);mark.SetValue(FrameworkElement.HorizontalAlignmentProperty,HorizontalAlignment.Center);mark.SetValue(FrameworkElement.VerticalAlignmentProperty,VerticalAlignment.Center);mark.SetValue(UIElement.VisibilityProperty,Visibility.Hidden);box.AppendChild(mark);row.AppendChild(box);
-            var text=new FrameworkElementFactory(typeof(ContentPresenter));text.SetValue(FrameworkElement.MarginProperty,new Thickness(7,0,0,0));text.SetValue(FrameworkElement.VerticalAlignmentProperty,VerticalAlignment.Center);text.SetValue(ContentPresenter.RecognizesAccessKeyProperty,true);row.AppendChild(text);t.VisualTree=row;
-            var on=new Trigger{Property=ToggleButton.IsCheckedProperty,Value=true};on.Setters.Add(new Setter(Border.BackgroundProperty,Accent,"Box"));on.Setters.Add(new Setter(Border.BorderBrushProperty,Accent,"Box"));on.Setters.Add(new Setter(UIElement.VisibilityProperty,Visibility.Visible,"Mark"));t.Triggers.Add(on);
-            var hover=new Trigger{Property=UIElement.IsMouseOverProperty,Value=true};hover.Setters.Add(new Setter(Border.BorderBrushProperty,Accent,"Box"));t.Triggers.Add(hover);
-            var focus=new Trigger{Property=UIElement.IsKeyboardFocusedProperty,Value=true};focus.Setters.Add(new Setter(Border.BorderBrushProperty,Accent,"Box"));t.Triggers.Add(focus);
-            var off=new Trigger{Property=UIElement.IsEnabledProperty,Value=false};off.Setters.Add(new Setter(UIElement.OpacityProperty,0.45));t.Triggers.Add(off);
-            return t;
-        }
-        static ControlTemplate FollowTemplate()
-        {
-            var t=new ControlTemplate(typeof(CheckBox));var hit=new FrameworkElementFactory(typeof(Grid));hit.SetValue(FrameworkElement.WidthProperty,32.0);hit.SetValue(FrameworkElement.HeightProperty,26.0);hit.SetValue(System.Windows.Controls.Panel.BackgroundProperty,Brush("#00000000"));var box=new FrameworkElementFactory(typeof(Border),"TickBox");box.SetValue(FrameworkElement.WidthProperty,17.0);box.SetValue(FrameworkElement.HeightProperty,17.0);box.SetValue(FrameworkElement.HorizontalAlignmentProperty,HorizontalAlignment.Center);box.SetValue(FrameworkElement.VerticalAlignmentProperty,VerticalAlignment.Center);box.SetValue(Border.CornerRadiusProperty,new CornerRadius(4));box.SetValue(Border.BackgroundProperty,Canvas);box.SetValue(Border.BorderBrushProperty,Muted);box.SetValue(Border.BorderThicknessProperty,new Thickness(1));var mark=new FrameworkElementFactory(typeof(TextBlock),"Mark");mark.SetValue(TextBlock.TextProperty,"✓");mark.SetValue(TextBlock.FontSizeProperty,12.0);mark.SetValue(TextBlock.ForegroundProperty,Canvas);mark.SetValue(FrameworkElement.HorizontalAlignmentProperty,HorizontalAlignment.Center);mark.SetValue(FrameworkElement.VerticalAlignmentProperty,VerticalAlignment.Center);mark.SetValue(UIElement.VisibilityProperty,Visibility.Hidden);box.AppendChild(mark);hit.AppendChild(box);t.VisualTree=hit;var on=new Trigger{Property=ToggleButton.IsCheckedProperty,Value=true};on.Setters.Add(new Setter(Border.BackgroundProperty,Accent,"TickBox"));on.Setters.Add(new Setter(Border.BorderBrushProperty,Accent,"TickBox"));on.Setters.Add(new Setter(UIElement.VisibilityProperty,Visibility.Visible,"Mark"));t.Triggers.Add(on);var disabled=new Trigger{Property=UIElement.IsEnabledProperty,Value=false};disabled.Setters.Add(new Setter(UIElement.OpacityProperty,0.45,"TickBox"));t.Triggers.Add(disabled);var focus=new Trigger{Property=UIElement.IsKeyboardFocusedProperty,Value=true};focus.Setters.Add(new Setter(Border.BorderBrushProperty,Ink,"TickBox"));focus.Setters.Add(new Setter(Border.BorderThicknessProperty,new Thickness(2),"TickBox"));t.Triggers.Add(focus);return t;
-        }
-        static void TickColumn(DataGrid g)
-        {
-            var tick=new FrameworkElementFactory(typeof(CheckBox));tick.SetValue(FrameworkElement.HorizontalAlignmentProperty,HorizontalAlignment.Center);tick.SetValue(FrameworkElement.VerticalAlignmentProperty,VerticalAlignment.Center);tick.SetValue(FrameworkElement.TagProperty,"follow");tick.SetValue(Control.TemplateProperty,FollowTemplate());tick.SetValue(System.Windows.Automation.AutomationProperties.NameProperty,Lang.T("Follow account; untick stops new entries"));tick.SetValue(FrameworkElement.ToolTipProperty,Lang.T("Explicit follow / OFF · pending cancels and latch may block re-enable"));tick.SetBinding(ToggleButton.IsCheckedProperty,new Binding("Enabled"){Mode=BindingMode.TwoWay,UpdateSourceTrigger=UpdateSourceTrigger.PropertyChanged});var style=new Style(typeof(CheckBox));style.Setters.Add(new Setter(UIElement.IsEnabledProperty,new Binding("CanFollow")));tick.SetValue(FrameworkElement.StyleProperty,style);
-            var c=new DataGridTemplateColumn{Header=Lang.T("On"),Width=40,CellTemplate=new DataTemplate{VisualTree=tick},SortMemberPath="Enabled"};Header(g,c,Lang.T("Follower enabled · one click"));Key(c,"On");g.Columns.Add(c);
-        }
-        static void AccountColumn(DataGrid g)
-        {
-            var line=new FrameworkElementFactory(typeof(DockPanel));line.SetValue(FrameworkElement.VerticalAlignmentProperty,VerticalAlignment.Center);line.SetValue(FrameworkElement.MarginProperty,new Thickness(9,0,9,0));line.SetBinding(FrameworkElement.ToolTipProperty,new Binding("Name"));line.SetBinding(System.Windows.Automation.AutomationProperties.NameProperty,new Binding("Name"));var suffix=new FrameworkElementFactory(typeof(TextBlock));suffix.SetValue(DockPanel.DockProperty,Dock.Right);suffix.SetBinding(TextBlock.TextProperty,new Binding("AccountSuffix"){Mode=BindingMode.OneWay});suffix.SetValue(TextBlock.ForegroundProperty,Ink);suffix.SetValue(TextBlock.FontWeightProperty,FontWeights.SemiBold);line.AppendChild(suffix);var prefix=new FrameworkElementFactory(typeof(TextBlock));prefix.SetBinding(TextBlock.TextProperty,new Binding("AccountPrefix"){Mode=BindingMode.OneWay});prefix.SetValue(TextBlock.ForegroundProperty,Muted);prefix.SetValue(TextBlock.TextTrimmingProperty,TextTrimming.CharacterEllipsis);line.AppendChild(prefix);var c=new DataGridTemplateColumn{Header=Lang.T("Acct"),Width=new DataGridLength(1,DataGridLengthUnitType.Star),MinWidth=175,SortMemberPath="Name",IsReadOnly=true,CellTemplate=new DataTemplate{VisualTree=line}};Header(g,c,Lang.T("Exact broker identity · full name on hover · differing suffix emphasized"));Key(c,"Acct");g.Columns.Add(c);
-        }
-        static void StateColumn(DataGrid g)
-        {
-            var border=new FrameworkElementFactory(typeof(Border));border.SetValue(FrameworkElement.MarginProperty,new Thickness(5,4,5,4));border.SetValue(Border.CornerRadiusProperty,new CornerRadius(4));border.SetValue(Border.BackgroundProperty,Panel);border.SetBinding(FrameworkElement.ToolTipProperty,new Binding("StateDetail"));var text=new FrameworkElementFactory(typeof(TextBlock));text.SetBinding(TextBlock.TextProperty,new Binding("StateText"));text.SetBinding(TextBlock.ForegroundProperty,new Binding("StateInk"));text.SetValue(TextBlock.FontSizeProperty,11.0);text.SetValue(TextBlock.FontWeightProperty,FontWeights.Medium);text.SetValue(FrameworkElement.HorizontalAlignmentProperty,HorizontalAlignment.Center);text.SetValue(FrameworkElement.VerticalAlignmentProperty,VerticalAlignment.Center);border.AppendChild(text);var c=new DataGridTemplateColumn{Header=Lang.T("State"),Width=96,IsReadOnly=true,SortMemberPath="StateLabel",CellTemplate=new DataTemplate{VisualTree=border}};Header(g,c,Lang.T("Observed copy state, NOT connection or follower selection"));Key(c,"State");g.Columns.Add(c);
-        }
-        static ControlTemplate AtmTemplate()
-        {
-            var t=new ControlTemplate(typeof(CheckBox));var border=new FrameworkElementFactory(typeof(Border),"Switch");border.SetValue(Border.CornerRadiusProperty,new CornerRadius(4));border.SetValue(Border.BackgroundProperty,Canvas);border.SetValue(Border.BorderBrushProperty,Line);border.SetValue(Border.BorderThicknessProperty,new Thickness(1));border.SetValue(FrameworkElement.WidthProperty,38.0);border.SetValue(FrameworkElement.HeightProperty,20.0);var text=new FrameworkElementFactory(typeof(TextBlock),"Label");text.SetValue(TextBlock.TextProperty,Lang.T("Off"));text.SetValue(TextBlock.FontSizeProperty,11.0);text.SetValue(TextBlock.ForegroundProperty,Warn);text.SetValue(FrameworkElement.HorizontalAlignmentProperty,HorizontalAlignment.Center);text.SetValue(FrameworkElement.VerticalAlignmentProperty,VerticalAlignment.Center);border.AppendChild(text);t.VisualTree=border;var on=new Trigger{Property=ToggleButton.IsCheckedProperty,Value=true};on.Setters.Add(new Setter(TextBlock.TextProperty,Lang.T("On"),"Label"));on.Setters.Add(new Setter(TextBlock.ForegroundProperty,Ink,"Label"));on.Setters.Add(new Setter(Border.BackgroundProperty,Panel,"Switch"));t.Triggers.Add(on);var focus=new Trigger{Property=UIElement.IsKeyboardFocusedProperty,Value=true};focus.Setters.Add(new Setter(Border.BorderBrushProperty,Accent,"Switch"));t.Triggers.Add(focus);var disabled=new Trigger{Property=UIElement.IsEnabledProperty,Value=false};disabled.Setters.Add(new Setter(UIElement.OpacityProperty,0.45,"Switch"));t.Triggers.Add(disabled);return t;
-        }
-        // Per-account "flatten once when Tgt / DLL is hit". Same disabled/locked rules as the ATM tick.
-        static void FlatOnLimitColumn(DataGrid g)
-        {
-            var tick=new FrameworkElementFactory(typeof(CheckBox));tick.SetValue(FrameworkElement.TagProperty,"limitFlat");tick.SetValue(Control.TemplateProperty,AtmTemplate());
-            string tip=Lang.T("Flat at limit: when this account hits its Tgt or DLL, flatten it ONCE (never retried). Off = only lock and stop copying.");
-            tick.SetValue(System.Windows.Automation.AutomationProperties.NameProperty,tip);tick.SetValue(FrameworkElement.ToolTipProperty,tip);
-            tick.SetValue(FrameworkElement.HorizontalAlignmentProperty,HorizontalAlignment.Center);tick.SetValue(FrameworkElement.VerticalAlignmentProperty,VerticalAlignment.Center);
-            tick.SetBinding(ToggleButton.IsCheckedProperty,new Binding("FlatOnLimit"){Mode=BindingMode.TwoWay,UpdateSourceTrigger=UpdateSourceTrigger.PropertyChanged});
-            var style=new Style(typeof(CheckBox));style.Setters.Add(new Setter(UIElement.IsEnabledProperty,new Binding("CanFollow")));
-            var locked=new DataTrigger{Binding=new Binding("IsReadOnly"){RelativeSource=new RelativeSource(RelativeSourceMode.FindAncestor,typeof(DataGrid),1)},Value=true};locked.Setters.Add(new Setter(UIElement.IsEnabledProperty,false));style.Triggers.Add(locked);
-            tick.SetValue(FrameworkElement.StyleProperty,style);
-            var c=new DataGridTemplateColumn{Header=Lang.T("Flat@Lim"),Width=74,SortMemberPath="FlatOnLimit",CellTemplate=new DataTemplate{VisualTree=tick}};Header(g,c,tip);Key(c,"FlatLim");g.Columns.Add(c);
-        }
-        static void AutoRefollowColumn(DataGrid g)
-        {
-            var tick=new FrameworkElementFactory(typeof(CheckBox));tick.SetValue(FrameworkElement.TagProperty,"autoRefollow");tick.SetValue(Control.TemplateProperty,AtmTemplate());
-            string tip=Lang.T("Auto re-follow: after this account's copied exit completes and the leader is flat, tick it again automatically. Only later new entries are copied. Off = re-tick by hand.");
-            tick.SetValue(System.Windows.Automation.AutomationProperties.NameProperty,tip);tick.SetValue(FrameworkElement.ToolTipProperty,tip);
-            tick.SetValue(FrameworkElement.HorizontalAlignmentProperty,HorizontalAlignment.Center);tick.SetValue(FrameworkElement.VerticalAlignmentProperty,VerticalAlignment.Center);
-            tick.SetBinding(ToggleButton.IsCheckedProperty,new Binding("AutoRefollow"){Mode=BindingMode.TwoWay,UpdateSourceTrigger=UpdateSourceTrigger.PropertyChanged});
-            var style=new Style(typeof(CheckBox));style.Setters.Add(new Setter(UIElement.IsEnabledProperty,new Binding("CanFollow")));
-            var locked=new DataTrigger{Binding=new Binding("IsReadOnly"){RelativeSource=new RelativeSource(RelativeSourceMode.FindAncestor,typeof(DataGrid),1)},Value=true};locked.Setters.Add(new Setter(UIElement.IsEnabledProperty,false));style.Triggers.Add(locked);
-            tick.SetValue(FrameworkElement.StyleProperty,style);
-            var c=new DataGridTemplateColumn{Header=Lang.T("Re-follow"),Width=74,SortMemberPath="AutoRefollow",CellTemplate=new DataTemplate{VisualTree=tick}};Header(g,c,tip);Key(c,"AutoRefollow");g.Columns.Add(c);
-        }
-        static void AtmColumn(DataGrid g)
-        {
-            var tick=new FrameworkElementFactory(typeof(CheckBox));tick.SetValue(FrameworkElement.TagProperty,"atm");tick.SetValue(Control.TemplateProperty,AtmTemplate());tick.SetValue(System.Windows.Automation.AutomationProperties.NameProperty,Lang.T("Per-account ATM exit mirroring"));tick.SetValue(FrameworkElement.HorizontalAlignmentProperty,HorizontalAlignment.Center);tick.SetValue(FrameworkElement.VerticalAlignmentProperty,VerticalAlignment.Center);tick.SetValue(FrameworkElement.ToolTipProperty,Lang.T("Per-account ATM exit mirroring, NOT a native ATM clone. OFF ignores non-market SL / TP: follower can be unprotected. Market closes still copy. Frozen while attached."));tick.SetBinding(ToggleButton.IsCheckedProperty,new Binding("CopyAtm"){Mode=BindingMode.TwoWay,UpdateSourceTrigger=UpdateSourceTrigger.PropertyChanged});var style=new Style(typeof(CheckBox));style.Setters.Add(new Setter(UIElement.IsEnabledProperty,new Binding("CanFollow")));var locked=new DataTrigger{Binding=new Binding("IsReadOnly"){RelativeSource=new RelativeSource(RelativeSourceMode.FindAncestor,typeof(DataGrid),1)},Value=true};locked.Setters.Add(new Setter(UIElement.IsEnabledProperty,false));style.Triggers.Add(locked);tick.SetValue(FrameworkElement.StyleProperty,style);var c=new DataGridTemplateColumn{Header=Lang.T("ATM"),Width=56,SortMemberPath="CopyAtm",CellTemplate=new DataTemplate{VisualTree=tick}};Header(g,c,Lang.T("Independent ATM exit mirror · OFF can leave exposure unprotected"));Key(c,"ATM");g.Columns.Add(c);
-        }
-        static ControlTemplate OffTemplate()
-        {
-            var t=new ControlTemplate(typeof(Button));var border=new FrameworkElementFactory(typeof(Border),"Power");border.SetValue(Border.CornerRadiusProperty,new CornerRadius(4));border.SetValue(Border.BackgroundProperty,Panel);border.SetValue(Border.BorderThicknessProperty,new Thickness(1));border.SetValue(Border.BorderBrushProperty,Line);border.SetValue(FrameworkElement.WidthProperty,28.0);border.SetValue(FrameworkElement.HeightProperty,22.0);var p=new FrameworkElementFactory(typeof(ContentPresenter));p.SetValue(FrameworkElement.HorizontalAlignmentProperty,HorizontalAlignment.Center);p.SetValue(FrameworkElement.VerticalAlignmentProperty,VerticalAlignment.Center);border.AppendChild(p);t.VisualTree=border;var disabled=new Trigger{Property=UIElement.IsEnabledProperty,Value=false};disabled.Setters.Add(new Setter(UIElement.OpacityProperty,0.35,"Power"));t.Triggers.Add(disabled);var hover=new Trigger{Property=UIElement.IsMouseOverProperty,Value=true};hover.Setters.Add(new Setter(Border.BorderBrushProperty,Bad,"Power"));t.Triggers.Add(hover);var focus=new Trigger{Property=UIElement.IsKeyboardFocusedProperty,Value=true};focus.Setters.Add(new Setter(Border.BorderBrushProperty,Accent,"Power"));t.Triggers.Add(focus);return t;
-        }
-        static void OffColumn(DataGrid g)
-        {
-            var button=new FrameworkElementFactory(typeof(Button));CompactCellButton(button,32);button.SetValue(ContentControl.ContentProperty,"\uE7E8");button.SetValue(FrameworkElement.TagProperty,"off");button.SetValue(Control.FontFamilyProperty,new FontFamily("Segoe Fluent Icons, Segoe MDL2 Assets"));button.SetValue(Control.BackgroundProperty,Panel);button.SetValue(Control.ForegroundProperty,Bad);button.SetValue(Control.BorderBrushProperty,Line);button.SetValue(Control.PaddingProperty,new Thickness(4,1,4,1));button.SetValue(Control.TemplateProperty,OffTemplate());button.SetValue(FrameworkElement.ToolTipProperty,Lang.T("OFF: block new entries / request owned entry cancellation; retain exits. Pending fills may still occur. Explicit follow required again; latch remains."));button.SetValue(System.Windows.Automation.AutomationProperties.NameProperty,Lang.T("Stop following this account"));button.SetBinding(UIElement.IsEnabledProperty,new Binding("CanFollow"));button.AddHandler(ButtonBase.ClickEvent,new RoutedEventHandler((s,e)=>{var r=(s as FrameworkElement).DataContext as AccountRow;if(r!=null)r.Enabled=false;e.Handled=true;}));var c=new DataGridTemplateColumn{Header=Lang.T("Off"),Width=42,IsReadOnly=true,CellTemplate=new DataTemplate{VisualTree=button}};Header(g,c,Lang.T("One-click OFF is not Flatten; current positions / SL / TP remain"));Key(c,"Off");g.Columns.Add(c);
-        }
-        void FlatColumn(DataGrid g)
-        {
-            var button=new FrameworkElementFactory(typeof(Button));CompactCellButton(button,44);
-            button.SetValue(ContentControl.ContentProperty,Lang.T("Flat"));button.SetValue(FrameworkElement.TagProperty,"flat");
-            button.SetValue(Control.BackgroundProperty,Panel);button.SetValue(Control.ForegroundProperty,Bad);button.SetValue(Control.BorderBrushProperty,Line);button.SetValue(Control.FontSizeProperty,11.0);button.SetValue(Control.PaddingProperty,new Thickness(2,1,2,1));
-            button.SetValue(Control.TemplateProperty,FlatTemplate());
-            button.SetValue(FrameworkElement.ToolTipProperty,Lang.T("FLAT this account only: cancels its working orders and closes its position in the session instrument after you confirm. Other accounts keep copying. The account goes OFF; re-follow explicitly. Sent once, never retried."));
-            button.SetValue(System.Windows.Automation.AutomationProperties.NameProperty,Lang.T("Flatten this account only"));
-            button.SetBinding(UIElement.IsEnabledProperty,new Binding("CanFlat"));
-            button.AddHandler(ButtonBase.ClickEvent,new RoutedEventHandler((s,e)=>{e.Handled=true;if(demo)return;var r=(s as FrameworkElement).DataContext as AccountRow;var cb=FlatRow;if(r!=null&&r.CanFlat&&cb!=null)cb(r);}));
-            var c=new DataGridTemplateColumn{Header=Lang.T("Flat"),Width=52,IsReadOnly=true,CellTemplate=new DataTemplate{VisualTree=button}};
-            Header(g,c,Lang.T("Flatten ONE account (confirmation names it). Not the same as OFF: OFF keeps the position, Flat closes it."));Key(c,"Flat");g.Columns.Add(c);
-        }
-        static void DriftColumn(DataGrid g)
-        {
-            var text=new FrameworkElementFactory(typeof(TextBlock));
-            text.SetValue(FrameworkElement.MarginProperty,new Thickness(9,0,9,0));text.SetValue(FrameworkElement.VerticalAlignmentProperty,VerticalAlignment.Center);
-            text.SetValue(TextBlock.FontFamilyProperty,new FontFamily("Consolas"));text.SetValue(TextBlock.FontSizeProperty,12.0);text.SetValue(TextBlock.TextTrimmingProperty,TextTrimming.CharacterEllipsis);
-            text.SetBinding(TextBlock.TextProperty,new Binding("ConsistencyBadgeShown"){Mode=BindingMode.OneWay});
-            text.SetBinding(TextBlock.ForegroundProperty,new Binding("ConsistencyInk"){Mode=BindingMode.OneWay});
-            text.SetBinding(FrameworkElement.ToolTipProperty,new Binding("ConsistencyTip"){Mode=BindingMode.OneWay});
-            text.SetBinding(System.Windows.Automation.AutomationProperties.NameProperty,new Binding("ConsistencyTip"){Mode=BindingMode.OneWay});
-            var c=new DataGridTemplateColumn{Header=Lang.T(PositionConsistency.ColumnHeader),Width=130,IsReadOnly=true,SortMemberPath="ConsistencyBadge",CellTemplate=new DataTemplate{VisualTree=text}};
-            Header(g,c,Lang.T(PositionConsistency.Disclaimer));Key(c,"Drift");g.Columns.Add(c);
-        }
-        StackPanel AvgWarnControl()
-        {
-            var panel=new StackPanel{Orientation=Orientation.Horizontal,Margin=new Thickness(8,0,8,6)};
-            panel.Children.Add(Text(Lang.T(PositionConsistency.WarnLabel)+"  ",11,Muted));
-            AvgWarnBox=Input(AvgWarnTicks.ToString(CultureInfo.InvariantCulture),46);
-            AvgWarnBox.ToolTip=Lang.T(PositionConsistency.WarnTip);AvgWarnBox.Tag="avgWarn";
-            System.Windows.Automation.AutomationProperties.SetName(AvgWarnBox,Lang.T(PositionConsistency.WarnTip));
-            AvgWarnBox.LostKeyboardFocus+=(s,e)=>CommitAvgWarn();
-            AvgWarnBox.KeyDown+=(s,e)=>{if(e.Key==System.Windows.Input.Key.Enter){CommitAvgWarn();e.Handled=true;}};
-            panel.Children.Add(AvgWarnBox);panel.Children.Add(Text("  "+Lang.T(PositionConsistency.WarnSuffix),11,Muted));return panel;
-        }
-        internal void CommitAvgWarn()
-        {
-            if(AvgWarnBox==null)return;
-            int n;
-            if(!DisplayPrefs.TryParseTicks(AvgWarnBox.Text,out n))
-            {
-                AvgWarnBox.Text=AvgWarnTicks.ToString(CultureInfo.InvariantCulture);
-                var note=BulkNotice;if(note!=null)note(PositionConsistency.WarnInvalid);return;
-            }
-            if(n==AvgWarnTicks)return;
-            AvgWarnTicks=n;var changed=AvgWarnChanged;if(changed!=null)changed(n);
-        }
-        static ControlTemplate FlatTemplate()
-        {
-            var t=new ControlTemplate(typeof(Button));var border=new FrameworkElementFactory(typeof(Border),"Box");border.SetValue(Border.CornerRadiusProperty,new CornerRadius(4));border.SetValue(Border.BackgroundProperty,Panel);border.SetValue(Border.BorderThicknessProperty,new Thickness(1));border.SetValue(Border.BorderBrushProperty,Line);border.SetValue(FrameworkElement.WidthProperty,42.0);border.SetValue(FrameworkElement.HeightProperty,22.0);
-            var p=new FrameworkElementFactory(typeof(ContentPresenter));p.SetValue(FrameworkElement.HorizontalAlignmentProperty,HorizontalAlignment.Center);p.SetValue(FrameworkElement.VerticalAlignmentProperty,VerticalAlignment.Center);border.AppendChild(p);t.VisualTree=border;
-            var disabled=new Trigger{Property=UIElement.IsEnabledProperty,Value=false};disabled.Setters.Add(new Setter(UIElement.OpacityProperty,0.35,"Box"));t.Triggers.Add(disabled);
-            var hover=new Trigger{Property=UIElement.IsMouseOverProperty,Value=true};hover.Setters.Add(new Setter(Border.BorderBrushProperty,Bad,"Box"));t.Triggers.Add(hover);
-            var focus=new Trigger{Property=UIElement.IsKeyboardFocusedProperty,Value=true};focus.Setters.Add(new Setter(Border.BorderBrushProperty,Accent,"Box"));t.Triggers.Add(focus);return t;
-        }
-        static void LightColumn(DataGrid g,string title,string path,string detail)
-        {
-            var light=new FrameworkElementFactory(typeof(System.Windows.Shapes.Ellipse));light.SetValue(FrameworkElement.WidthProperty,8.0);light.SetValue(FrameworkElement.HeightProperty,8.0);light.SetValue(FrameworkElement.HorizontalAlignmentProperty,HorizontalAlignment.Center);light.SetValue(FrameworkElement.VerticalAlignmentProperty,VerticalAlignment.Center);light.SetBinding(System.Windows.Shapes.Shape.FillProperty,new Binding(path));light.SetBinding(FrameworkElement.ToolTipProperty,new Binding(detail));var c=new DataGridTemplateColumn{Header=Lang.T(title),Width=54,IsReadOnly=true,SortMemberPath=detail,CellTemplate=new DataTemplate{VisualTree=light}};Key(c,title);Header(g,c,detail+Lang.T(" · green / amber / red / off"));g.Columns.Add(c);
-        }
-        // Narrow text column: long values end in "…" and the whole text is the cell tooltip, so nothing is lost.
-        static void FullTextTip(DataGrid g,string path)
-        {
-            var c=(DataGridTextColumn)g.Columns.Last();
-            c.ElementStyle.Setters.Add(new Setter(TextBlock.TextTrimmingProperty,TextTrimming.CharacterEllipsis));
-            c.ElementStyle.Setters.Add(new Setter(FrameworkElement.ToolTipProperty,new Binding(path){Mode=BindingMode.OneWay}));
-        }
-        static void ProportionalCopyColumns(DataGrid g)
-        {
-            // Star allocation across ALL data columns; fixed toggles/status lamps never stretch.
-            // Minimums are the worst-case content widths measured from the real window (Bal "-$1,250,000.00" ~103 px now that the currency is a symbol, State "Rechecking" ~87 px, P/L "-123,456.78" ~97 px).
-            // Extra width goes to the identity columns (Acct, Alias) that actually fill up, not evenly to short numeric columns. Weights are relative star sizes.
-            var minimums=new Dictionary<string,double>{{"Acct",150},{"Alias",95},{"Ratio",60},{"Tgt",75},{"DLL",75},{"Qty",50},{"P/L",100},{"Bal",105},{"State",90}};
-            var weights=new Dictionary<string,double>{{"Acct",5},{"Alias",3},{"Ratio",1},{"Tgt",1},{"DLL",1},{"Qty",1},{"P/L",1},{"Bal",1},{"State",1}};
-            foreach(var c in g.Columns)
-            {
-                double minimum;
-                if(minimums.TryGetValue(ColumnKey(c),out minimum)){c.MinWidth=minimum;c.Width=new DataGridLength(minimum);}
-                else {double width=c.Width.Value;c.MinWidth=width;c.MaxWidth=width;}
-            }
-            g.HorizontalScrollBarVisibility=ScrollBarVisibility.Auto;
-            // Widths are computed from the real viewport instead of WPF star sizing: with frozen columns the star pass overshot
-            // by ~10 px, so on real NT at 1160 px the Flat buttons were cut off and a horizontal scrollbar showed.
-            // Refit only when the viewport width or the visible column set changes (column menu hide/show).
-            // Column virtualization off for this table: it has 14 columns that always fit, and with it on a width refit left some cells unrealized.
-            g.EnableColumnVirtualization=false;
-            // Refit when the viewport width or the visible column set changes (ScrollChanged reports both), not on every layout pass.
-            double lastViewport=-1;string lastVisible="";
-            g.AddHandler(ScrollViewer.ScrollChangedEvent,new ScrollChangedEventHandler((s,e)=>
-            {
-                var sv=e.OriginalSource as ScrollViewer;if(sv==null||sv.TemplatedParent!=g)return;
-                double viewport=sv.ViewportWidth;if(viewport<=0)return;
-                var visible=g.Columns.Where(c=>c.Visibility==Visibility.Visible).ToArray();
-                string sig=string.Join("|",visible.Select(ColumnKey));
-                if(Math.Abs(viewport-lastViewport)<0.5&&sig==lastVisible)return;
-                lastViewport=viewport;lastVisible=sig;
-                var flex=visible.Where(c=>minimums.ContainsKey(ColumnKey(c))).ToArray();
-                double fixedWidth=visible.Where(c=>!minimums.ContainsKey(ColumnKey(c))).Sum(c=>c.Width.Value);
-                double extra=Math.Floor(viewport-1-fixedWidth-flex.Sum(c=>minimums[ColumnKey(c)]));
-                double weight=flex.Sum(c=>weights[ColumnKey(c)]);
-                foreach(var c in flex){string k=ColumnKey(c);double w=minimums[k]+(extra>0&&weight>0?Math.Floor(extra*weights[k]/weight):0);if(Math.Abs(c.Width.Value-w)>0.5)c.Width=new DataGridLength(w);}
-            }));
-        }
-        static void CompactCellButton(FrameworkElementFactory button,double width)
-        {
-            button.SetValue(FrameworkElement.StyleProperty,new Style(typeof(Button)));
-            button.SetValue(FrameworkElement.MinWidthProperty,0.0);button.SetValue(FrameworkElement.MinHeightProperty,0.0);
-            button.SetValue(FrameworkElement.WidthProperty,width);button.SetValue(FrameworkElement.HeightProperty,26.0);
-            button.SetValue(FrameworkElement.HorizontalAlignmentProperty,HorizontalAlignment.Center);
-            button.SetValue(FrameworkElement.VerticalAlignmentProperty,VerticalAlignment.Center);
-            button.SetValue(FrameworkElement.MarginProperty,new Thickness(0));button.SetValue(Control.FontSizeProperty,13.0);
-        }
-        static void AddRow(Grid g,UIElement e,int row){Grid.SetRow(e,row);g.Children.Add(e);}
-        static StackPanel Labeled(string label,Control control,double size=11)
-        {var group=new StackPanel{Orientation=Orientation.Horizontal,Margin=new Thickness(0,0,4,6)};group.Children.Add(Text(label+"  ",size,Muted));group.Children.Add(control);return group;}
-        // Summary card: a Panel box with a muted label over a bright value.
-        static Border CardBox(string tag,string label,TextBlock value)
-        {
-            var stack=new StackPanel();
-            stack.Children.Add(Text(label,11,Muted));
-            value.Margin=new Thickness(0,2,0,0);
-            stack.Children.Add(value);
-            return new Border{Background=Panel,BorderBrush=Line,BorderThickness=new Thickness(1),CornerRadius=new CornerRadius(7),Padding=new Thickness(14,8,14,8),Margin=new Thickness(0,0,10,0),Child=stack,Tag=tag};
-        }
-        // Group header "Firm (count) · P/L sum". Pure display: no collapse state (WPF's CollectionViewGroup has no IsExpanded; see report).
-        sealed class GroupHeaderConverter : System.Windows.Data.IValueConverter
-        {
-            public object Convert(object value,System.Type targetType,object parameter,System.Globalization.CultureInfo culture)
-            {
-                var g=value as System.Windows.Data.CollectionViewGroup;if(g==null)return "";
-                string name=(g.Name as string)??"";
-                double sum=0;string ccy=null;bool mixed=false;
-                foreach(var it in g.Items){var r=it as AccountRow;if(r==null)continue;if(!RiskPolicy.Finite(r.Pnl))continue;sum+=r.Pnl;if(ccy==null)ccy=r.Currency;else if(!string.Equals(ccy,r.Currency,StringComparison.Ordinal))mixed=true;}
-                string pnl=mixed?Lang.T("Mixed CCY"):MonitorSummary.Money(sum,ccy);
-                return name+" ("+g.ItemCount+")"+(pnl.Length>0?" · "+pnl:"");
-            }
-            public object ConvertBack(object value,System.Type targetType,object parameter,System.Globalization.CultureInfo culture){return System.Windows.Data.Binding.DoNothing;}
-        }
-        GroupStyle GroupHeaderStyle()
-        {
-            var gs=new GroupStyle();
-            var border=new FrameworkElementFactory(typeof(Border));
-            border.SetValue(Border.BackgroundProperty,Panel);
-            border.SetValue(Border.BorderBrushProperty,Line);
-            border.SetValue(Border.BorderThicknessProperty,new Thickness(0,0,0,1));
-            border.SetValue(Border.PaddingProperty,new Thickness(9,5,9,5));
-            var tb=new FrameworkElementFactory(typeof(TextBlock));
-            tb.SetBinding(TextBlock.TextProperty,new Binding(){Converter=new GroupHeaderConverter()});
-            tb.SetValue(TextBlock.ForegroundProperty,Accent);
-            tb.SetValue(TextBlock.FontSizeProperty,12.0);
-            border.AppendChild(tb);
-            gs.HeaderTemplate=new DataTemplate{VisualTree=border};
-            return gs;
-        }
-        // Small page-switch link (never an edit button: navigation stays available while attached).
-        Button NavTool(string label,string tag,int tabIndex)
-        {
-            var b=Button(label,()=>Sections.SelectedIndex=tabIndex);b.FontSize=11;b.Height=22;b.MinWidth=0;b.Padding=new Thickness(6,0,6,0);b.Margin=new Thickness(8,0,0,0);b.Foreground=Accent;b.Tag=tag;return b;
-        }
-        // Bulk edit fields, most consequential first (size, then limits, then exit options). Codes are what BulkApply takes.
-        internal static readonly string[] BulkFields={"Ratio","Max","Tgt","DLL","LimitFlat","ATM","Diverge"};
-        internal static int BulkFieldIndex(string code){return Array.IndexOf(BulkFields,code);}
-        static string BulkFieldLabel(string code){return Lang.T(code=="Ratio"?"Ratio":code=="Max"?"Max contracts":code=="Tgt"?"Daily target":code=="DLL"?"Daily loss":code=="LimitFlat"?"Flat at limit":code=="ATM"?"ATM exit mirroring":"On divergence");}
-        static bool BulkIsAmount(string code){return code=="Ratio"||code=="Max"||code=="Tgt"||code=="DLL";}
-        string BulkFieldCode(){int i=bulkField==null?0:bulkField.SelectedIndex;return i>=0&&i<BulkFields.Length?BulkFields[i]:BulkFields[0];}
-        string BulkFieldValue(){string c=BulkFieldCode();if(BulkIsAmount(c))return bulkValue==null?"":bulkValue.Text;if(c=="Diverge")return bulkValueCombo==null?"Notify":(bulkValueCombo.SelectedIndex==0?"Notify":"FlattenOnce");return bulkValueCombo==null?"on":(bulkValueCombo.SelectedIndex==0?"on":"off");}
-        void UpdateBulkValueControl()
-        {
-            if(bulkField==null||bulkValue==null||bulkValueCombo==null)return;
-            string code=BulkFieldCode();bool amount=BulkIsAmount(code);
-            bulkValue.Visibility=amount?Visibility.Visible:Visibility.Collapsed;
-            bulkValueCombo.Visibility=amount?Visibility.Collapsed:Visibility.Visible;
-            if(amount)bulkValue.ToolTip=Lang.T(code=="Ratio"?"Ratio for the highlighted accounts · plain positive number like 1 or 0.5":code=="Max"?"Max contracts for the highlighted accounts · whole number >= 1":"Amount for the highlighted accounts · account currency · 0 = off");
-            if(!amount){bulkValueCombo.ItemsSource=code=="Diverge"?new[]{Lang.T("Notify"),Lang.T("Flatten once")}:new[]{Lang.T("On"),Lang.T("Off")};bulkValueCombo.SelectedIndex=0;}
-        }
-        public DashboardView(bool demoMode=false)
-        {
-            demo=demoMode;Background=Canvas;Margin=new Thickness(16);TextElement.SetFontFamily(this,new FontFamily("Segoe UI Variable Text, Segoe UI"));
-            // Do not inherit NT8 application implicit dimensions/fonts for compact dashboard controls.
-            foreach(Type type in new[]{typeof(Button),typeof(ToggleButton),typeof(CheckBox),typeof(TextBox),typeof(ComboBox),typeof(TabControl),typeof(DataGrid)})
-            {var scope=new Style(type);scope.Setters.Add(new Setter(FrameworkElement.MinWidthProperty,0.0));scope.Setters.Add(new Setter(FrameworkElement.MinHeightProperty,0.0));scope.Setters.Add(new Setter(Control.FontSizeProperty,13.0));scope.Setters.Add(new Setter(Control.ForegroundProperty,Ink));Resources[type]=scope;}
-            RowDefinitions.Add(new RowDefinition{Height=GridLength.Auto});RowDefinitions.Add(new RowDefinition{Height=GridLength.Auto});RowDefinitions.Add(new RowDefinition{Height=new GridLength(1,GridUnitType.Star)});RowDefinitions.Add(new RowDefinition{Height=GridLength.Auto});
-            BuildHeader();
-            BuildSections();
-            BuildMonitorPage();
-            BuildSettingsPage();
-            BuildLogPage();
-            BuildIssuesPage();
-            BuildFooter();
-            Rows.CollectionChanged+=(s,e)=>{if(e.OldItems!=null)foreach(AccountRow r in e.OldItems)r.FollowRequested-=OnFollowRequested;if(e.NewItems!=null)foreach(AccountRow r in e.NewItems)r.FollowRequested+=OnFollowRequested;};view=CollectionViewSource.GetDefaultView(Rows);view.Filter=Matches;((ListCollectionView)view).CustomSort=new LeaderFirstOrder(Rows,null,ListSortDirection.Ascending);AccountGrid.Sorting+=SortKeepingLeaderFirst;RiskGrid.Sorting+=SortKeepingLeaderFirst;AccountGrid.ItemsSource=view;RiskGrid.ItemsSource=view;AttachColumnMenu(ColumnPrefs.Copy,AccountGrid,columnsBarCopy);AttachColumnMenu(ColumnPrefs.Risk,RiskGrid,columnsBarRisk);
-            PreviewKeyDown+=(s,e)=>{if(e.Key==System.Windows.Input.Key.F&&System.Windows.Input.Keyboard.Modifiers==System.Windows.Input.ModifierKeys.Control){FocusSearch();e.Handled=true;}else if(e.Key==System.Windows.Input.Key.Escape&&search.IsKeyboardFocusWithin){SearchText="";e.Handled=true;}};search.TextChanged+=(s,e)=>{view.Refresh();UpdateCards();};filter.SelectionChanged+=(s,e)=>{view.Refresh();UpdateCards();};groupBox.Checked+=(s,e)=>GroupByAccount=true;groupBox.Unchecked+=(s,e)=>GroupByAccount=false;ShowLive.Checked+=(s,e)=>Send("refresh");ShowLive.Unchecked+=(s,e)=>Send("refresh");AccountGrid.SelectionChanged+=(s,e)=>UpdateCards();RiskGrid.SelectionChanged+=(s,e)=>UpdateCards();Sections.SelectionChanged+=(s,e)=>{if(summary!=null)UpdateCards();};
-            if(demo){for(int i=1;i<=30;i++)Rows.Add(new AccountRow{Name="Demo "+i.ToString("00"),Alias="Eval "+i,Group=i<=10?"Tradeify":i<=20?"Lucid":"Topstep",Role=i==1?"Leader":"Follower",Connection="Synthetic",Enabled=i>1,Currency="USD",Status=i%7==0?"Target hit":i%4==0?"Paused":"Demo only",Paused=i%4==0,Pnl=i%4==0?-120:i*24.5,Settings=new RiskSettings{Alias="Eval "+i,Group=i<=10?"Tradeify":i<=20?"Lucid":"Topstep",Target=1000,Loss=500,Ratio=1,MaxContracts=4,Preset=Lang.T("Demo / not broker data")}});LeaderBox.ItemsSource=new[]{"Demo 01"};LeaderBox.SelectedIndex=0;ShowLive.IsEnabled=false;}UpdateCards();
-        }
-        // Row 0 brand / language / build badge, row 1 session bar (leader, instrument, Start / pause / stop / refresh). Owner: UI v3 header work.
-        // Extension hooks (one per work package, so parallel edits never touch the same lines). Keep each body inside its own package.
-        // ==== WP1 hooks ====
-        void EditableHeader(bool canEdit){if(InstPickButton!=null)InstPickButton.IsEnabled=canEdit;if(InstrumentPopup!=null&&!canEdit)InstrumentPopup.IsOpen=false;}
-        void UpdateHeaderState()   // called from UpdateCards
-        {
-            if(StateBadge!=null)
-            {
-                bool anyPaused=Rows.Any(r=>r.Paused);
-                if(!SessionAttached){StateBadge.Text=Lang.T("Stopped");StateBadge.Foreground=Muted;}
-                else if(anyPaused){StateBadge.Text=Lang.T("Paused");StateBadge.Foreground=Warn;}
-                else{StateBadge.Text=Lang.T("Copying");StateBadge.Foreground=Good;}
-            }
-#if KINFX_SIM_TEST
-            if(DryBadge!=null)DryBadge.Text=(DryRunBox!=null&&DryRunBox.IsChecked==true)?Lang.T("Dry run: on"):Lang.T("Dry run: off");
-#endif
-            string front=FrontForBox();
-            if(FrontNotice!=null){bool stale=front!=null;FrontNotice.Visibility=stale?Visibility.Visible:Visibility.Collapsed;if(stale)FrontNotice.Text=Lang.F("Front contract is now {0}",front);}
-            if(UseFrontTool!=null){bool stale=front!=null;UseFrontTool.Visibility=stale?Visibility.Visible:Visibility.Collapsed;if(stale)UseFrontTool.Content=Lang.F("Use {0}",front);}
-        }
-        // The current front contract for a stale quarterly box, or null when the box already holds the front (or is not quarterly).
-        string FrontForBox()
-        {
-            var text=(InstrumentBox==null?"":InstrumentBox.Text??"").Trim();
-            if(text.Length==0)return null;
-            var now=InstrumentCatalog.Now();
-            var normalized=ContractRoll.Normalize(text,now);
-            if(normalized==null)return null;
-            string root=normalized.Split(' ')[0];
-            string front=ContractRoll.Front(root,now);
-            if(front==null||string.Equals(normalized,front,StringComparison.Ordinal))return null;
-            return front;
-        }
-        // Opens/closes the instrument picker; the list is rebuilt each time it opens so the injected clock / recent roots are respected.
-        void TogglePicker()
-        {
-            if(InstrumentPopup==null)
-            {
-                InstrumentPopup=new Popup{PlacementTarget=InstPickButton,Placement=PlacementMode.Bottom,StaysOpen=false,AllowsTransparency=true};
-                InstrumentList=new Border{Background=Panel,BorderBrush=Line,BorderThickness=new Thickness(1),CornerRadius=new CornerRadius(5),MinWidth=320,MaxHeight=420};
-                // A Popup inherits fonts from its PlacementTarget: the icon button uses Segoe Fluent Icons, which turned every row into boxes on real NT.
-                TextElement.SetFontFamily(InstrumentList,new FontFamily("Segoe UI Variable Text, Segoe UI"));TextElement.SetForeground(InstrumentList,Ink);
-                var items=new StackPanel{Background=Panel};
-                InstrumentList.Child=new ScrollViewer{VerticalScrollBarVisibility=ScrollBarVisibility.Hidden,Background=Panel,Content=items};
-                InstrumentPopup.Child=InstrumentList;
-            }
-            if(InstrumentPopup.IsOpen){InstrumentPopup.IsOpen=false;return;}
-            BuildPickerItems();
-            InstrumentPopup.IsOpen=true;
-        }
-        // Set on every picker TextBlock: on real NT the popup text still drew as boxes with only an inherited font on the list border.
-        static readonly FontFamily PickerFont=new FontFamily("Segoe UI Variable Text, Segoe UI");
-        void BuildPickerItems()
-        {
-            var panel=(StackPanel)((ScrollViewer)InstrumentList.Child).Content;
-            panel.Children.Clear();
-            var recent=RecentRoots!=null?RecentRoots():null;
-            foreach(var entry in InstrumentCatalog.Build(recent??new string[0]))
-            {
-                if(entry.Header){panel.Children.Add(new TextBlock{Text=Lang.T(entry.Description),FontFamily=PickerFont,FontSize=11,Foreground=Muted,Margin=new Thickness(12,7,12,2)});continue;}
-                panel.Children.Add(PickerRow(entry));
-            }
-        }
-        FrameworkElement PickerRow(InstrumentCatalog.Entry entry)
-        {
-            var stack=new StackPanel{Orientation=Orientation.Horizontal};
-            stack.Children.Add(new TextBlock{Text=entry.Root,FontFamily=PickerFont,FontSize=13,Foreground=Ink,FontWeight=FontWeights.SemiBold,VerticalAlignment=VerticalAlignment.Center});
-            stack.Children.Add(new TextBlock{Text="  "+entry.Front+"  ",FontFamily=PickerFont,FontSize=13,Foreground=Accent,VerticalAlignment=VerticalAlignment.Center});
-            stack.Children.Add(new TextBlock{Text=entry.ChooseMonth?Lang.T(entry.Description)+" · "+Lang.T("choose month"):Lang.T(entry.Description),FontFamily=PickerFont,FontSize=12,Foreground=Muted,VerticalAlignment=VerticalAlignment.Center});
-            var b=new Button{Content=stack,Tag=entry.Root,HorizontalContentAlignment=HorizontalAlignment.Left,Background=Panel,BorderBrush=Line,Margin=new Thickness(6,1,6,1),Padding=new Thickness(9,5,9,5),Cursor=System.Windows.Input.Cursors.Hand,MinWidth=0,MinHeight=0};
-            var t=new ControlTemplate(typeof(Button));var border=new FrameworkElementFactory(typeof(Border));border.SetValue(Border.CornerRadiusProperty,new CornerRadius(4));border.SetValue(Border.BackgroundProperty,new TemplateBindingExtension(Control.BackgroundProperty));border.SetValue(Border.BorderBrushProperty,new TemplateBindingExtension(Control.BorderBrushProperty));border.SetValue(Border.BorderThicknessProperty,new Thickness(1));
-            var cp=new FrameworkElementFactory(typeof(ContentPresenter));cp.SetValue(FrameworkElement.HorizontalAlignmentProperty,HorizontalAlignment.Left);cp.SetValue(FrameworkElement.VerticalAlignmentProperty,VerticalAlignment.Center);cp.SetValue(FrameworkElement.MarginProperty,new TemplateBindingExtension(Control.PaddingProperty));border.AppendChild(cp);t.VisualTree=border;b.Template=t;
-            b.MouseEnter+=(s,e)=>b.BorderBrush=Accent;b.MouseLeave+=(s,e)=>b.BorderBrush=Line;
-            b.Click+=(s,e)=>PickInstrument(entry);
+            var b=Node<Border>(null,"Frame");
+            b.SetValue(System.Windows.Controls.Border.CornerRadiusProperty,new CornerRadius(4));
+            b.SetBinding(System.Windows.Controls.Border.BackgroundProperty,Parent("Background"));
+            b.SetBinding(System.Windows.Controls.Border.BorderBrushProperty,Parent("BorderBrush"));
+            b.SetBinding(System.Windows.Controls.Border.BorderThicknessProperty,Parent("BorderThickness"));
+            b.SetBinding(System.Windows.Controls.Border.PaddingProperty,Parent("Padding"));
             return b;
         }
-        void PickInstrument(InstrumentCatalog.Entry entry){InstrumentBox.Text=entry.Front;if(InstrumentPopup!=null)InstrumentPopup.IsOpen=false;UpdateHeaderState();var ev=InstrumentPicked;if(ev!=null)ev();}
-        // "Use {front}" only rewrites the text box (never a command); normalization happens through InstrumentPicked like a pick.
-        void UseFront(){var f=FrontForBox();if(f==null)return;InstrumentBox.Text=f;UpdateHeaderState();var ev=InstrumentPicked;if(ev!=null)ev();}
-        //
-        //
-        //
-        // ==== WP2 hooks ====
-        void EditableMonitor(bool canEdit){}
-        void EditableSettings(bool canEdit){if(bulkField!=null)bulkField.IsEnabled=canEdit;if(bulkValue!=null)bulkValue.IsEnabled=canEdit;if(bulkValueCombo!=null)bulkValueCombo.IsEnabled=canEdit;}
-        void UpdateMonitor()
+        static FrameworkElementFactory Presenter(FrameworkElementFactory parent,string source="Content")
         {
-            if(cardCopying==null)return;
-            var followers=Rows.Where(r=>r.Role!="Leader").ToArray();
-            int ticked=followers.Count(r=>r.Enabled);
-            cardCopying.Text=ticked+" / "+followers.Length;
-            cardLocked.Text=LockedCount.ToString(CultureInfo.InvariantCulture);
-            int unprotected=0;foreach(var r in followers)unprotected+=MonitorSummary.UnprotectedLots(r.Latch.Reason);
-            cardUnprotected.Text=unprotected.ToString(CultureInfo.InvariantCulture);
-            string ccy=MonitorSummary.SingleCurrency(followers.Select(r=>r.Currency));
-            double pnl=MonitorSummary.SumFinite(followers.Select(r=>r.Pnl));
-            cardPnl.Text=ccy==null?Lang.T("Mixed CCY"):MonitorSummary.Money(pnl,ccy);
-            if(issuesLines==null)return;
-            // Rebuilt only when the issue set changes (UpdateCards runs every second and on every telemetry message).
-            var sigB=new System.Text.StringBuilder(Lang.Current).Append('|').Append(HeaderNotice);
-            foreach(var r in Rows.Where(x=>x.Role!="Leader").OrderBy(x=>x.Name,StringComparer.Ordinal)){if(r.Latch.Locked)sigB.Append("\nL").Append(r.Name).Append('\t').Append(r.Alias).Append('\t').Append(r.Latch.Reason);if(r.Advice.Length>0)sigB.Append("\nA").Append(r.Name).Append('\t').Append(r.Alias).Append('\t').Append(r.Advice);}
-            string sig=sigB.ToString();if(sig==issuesSignature)return;issuesSignature=sig;
-            issuesLines.Children.Clear();
-            var lines=new List<UIElement>();
-            foreach(var r in Rows.Where(x=>x.Role!="Leader"&&x.Latch.Locked))
+            var c=Node<ContentPresenter>(parent);
+            c.SetValue(ContentPresenter.ContentSourceProperty,source);
+            c.SetValue(FrameworkElement.VerticalAlignmentProperty,VerticalAlignment.Center);
+            return c;
+        }
+        static void When(ControlTemplate t,DependencyProperty p,object v,string name,DependencyProperty property,object value)
+        {
+            var trigger=new Trigger{Property=p,Value=v};
+            trigger.Setters.Add(new Setter(property,value,name));t.Triggers.Add(trigger);
+        }
+        static Style Skin<T>(ResourceDictionary r,Brush bg,Thickness padding,FrameworkElementFactory root=null,bool stroke=false) where T:Control
+        {
+            var style=new Style(typeof(T));
+            style.Setters.Add(new Setter(Control.BackgroundProperty,bg));
+            style.Setters.Add(new Setter(Control.ForegroundProperty,TextPrimary));
+            style.Setters.Add(new Setter(Control.BorderBrushProperty,Border));
+            style.Setters.Add(new Setter(Control.BorderThicknessProperty,new Thickness(stroke?1:0)));
+            style.Setters.Add(new Setter(Control.PaddingProperty,padding));
+            style.Setters.Add(new Setter(Control.FontFamilyProperty,Font));
+            style.Setters.Add(new Setter(Control.FontSizeProperty,13d));
+            var disabled=new Trigger{Property=UIElement.IsEnabledProperty,Value=false};
+            disabled.Setters.Add(new Setter(UIElement.OpacityProperty,0.52));style.Triggers.Add(disabled);
+            if(root!=null)
             {
-                var row=new DockPanel();
-                var nb=NavTool(Lang.T("Logs"),"issue:logs",2);DockPanel.SetDock(nb,Dock.Right);row.Children.Add(nb);
-                string shown=r.Latch.Reason??"";string reason=Lang.Show(shown);if(string.IsNullOrEmpty(reason))reason=shown;if(reason.Length>90)reason=reason.Substring(0,90)+"…";
-                var t=Text(((r.Alias??"").Length>0?r.Alias:r.Name)+": "+reason,12,Bad);t.TextWrapping=TextWrapping.Wrap;row.Children.Add(t);
-                lines.Add(row);
+                var t=new ControlTemplate(typeof(T)){VisualTree=root};
+                style.Setters.Add(new Setter(Control.TemplateProperty,t));
+                if(root.Name=="Frame")
+                {
+                    When(t,UIElement.IsMouseOverProperty,true,"Frame",System.Windows.Controls.Border.BorderBrushProperty,TextMuted);
+                    When(t,UIElement.IsKeyboardFocusWithinProperty,true,"Frame",System.Windows.Controls.Border.BorderBrushProperty,Gold);
+                    When(t,Validation.HasErrorProperty,true,"Frame",System.Windows.Controls.Border.BorderBrushProperty,Crimson);
+                }
             }
-            foreach(var r in Rows.Where(x=>x.Role!="Leader"&&x.Advice.Length>0))
+            r[typeof(T)]=style;return style;
+        }
+        static ControlTemplate Template(Style s)
+        {return (ControlTemplate)((Setter)s.Setters[s.Setters.Count-1]).Value;}
+        static void Item<T>(ResourceDictionary r,string source,DependencyProperty selected,Brush bg,Thickness pad) where T:Control
+        {
+            var b=Frame();Presenter(b,source);
+            var t=Template(Skin<T>(r,bg,pad,b));
+            When(t,UIElement.IsMouseOverProperty,true,"Frame",System.Windows.Controls.Border.BackgroundProperty,Hover);
+            if(selected!=null)When(t,selected,true,"Frame",System.Windows.Controls.Border.BackgroundProperty,Selected);
+        }
+        static void Choice<T>(ResourceDictionary r,bool round) where T:ToggleButton
+        {
+            var panel=Node<StackPanel>();panel.SetValue(StackPanel.OrientationProperty,Orientation.Horizontal);
+            var box=Node<Border>(panel,"Box");
+            box.SetValue(FrameworkElement.WidthProperty,17d);box.SetValue(FrameworkElement.HeightProperty,17d);
+            box.SetValue(FrameworkElement.VerticalAlignmentProperty,VerticalAlignment.Center);
+            box.SetValue(System.Windows.Controls.Border.BackgroundProperty,Input);
+            box.SetValue(System.Windows.Controls.Border.BorderBrushProperty,Neutral);
+            box.SetValue(System.Windows.Controls.Border.BorderThicknessProperty,new Thickness(1));
+            box.SetValue(System.Windows.Controls.Border.CornerRadiusProperty,new CornerRadius(round?9:3));
+            var mark=Node<TextBlock>(box,"Mark");
+            mark.SetValue(TextBlock.TextProperty,round?"●":"✓");
+            mark.SetValue(TextBlock.FontFamilyProperty,new FontFamily("Segoe UI Symbol"));
+            mark.SetValue(TextBlock.FontSizeProperty,12d);mark.SetValue(TextBlock.ForegroundProperty,DarkInk);
+            mark.SetValue(FrameworkElement.HorizontalAlignmentProperty,HorizontalAlignment.Center);
+            mark.SetValue(FrameworkElement.VerticalAlignmentProperty,VerticalAlignment.Center);
+            mark.SetValue(UIElement.VisibilityProperty,Visibility.Hidden);
+            Presenter(panel).SetBinding(FrameworkElement.MarginProperty,Parent("Padding"));
+            var t=Template(Skin<T>(r,Brushes.Transparent,new Thickness(6,0,0,0),panel));
+            When(t,ToggleButton.IsCheckedProperty,true,"Box",System.Windows.Controls.Border.BackgroundProperty,Gold);
+            When(t,ToggleButton.IsCheckedProperty,true,"Mark",UIElement.VisibilityProperty,Visibility.Visible);
+            When(t,UIElement.IsMouseOverProperty,true,"Box",System.Windows.Controls.Border.BorderBrushProperty,Gold);
+            When(t,UIElement.IsKeyboardFocusedProperty,true,"Box",System.Windows.Controls.Border.BorderBrushProperty,Gold);
+        }
+        static void Combo(ResourceDictionary r)
+        {
+            var grid=Node<Grid>();
+            var toggle=Node<ToggleButton>(grid);
+            toggle.SetValue(UIElement.FocusableProperty,false);
+            toggle.SetValue(ButtonBase.ClickModeProperty,ClickMode.Press);
+            toggle.SetBinding(ToggleButton.IsCheckedProperty,new Binding("IsDropDownOpen"){RelativeSource=RelativeSource.TemplatedParent,Mode=BindingMode.TwoWay});
+            var face=Frame();var arrow=Node<TextBlock>(face);
+            arrow.SetValue(TextBlock.TextProperty,"▾");arrow.SetValue(TextBlock.ForegroundProperty,Gold);
+            arrow.SetValue(FrameworkElement.HorizontalAlignmentProperty,HorizontalAlignment.Right);
+            arrow.SetValue(FrameworkElement.VerticalAlignmentProperty,VerticalAlignment.Center);
+            var t=new ControlTemplate(typeof(ToggleButton)){VisualTree=face};
+            When(t,UIElement.IsMouseOverProperty,true,"Frame",System.Windows.Controls.Border.BorderBrushProperty,Gold);
+            When(t,ToggleButton.IsCheckedProperty,true,"Frame",System.Windows.Controls.Border.BorderBrushProperty,Gold);
+            toggle.SetValue(Control.TemplateProperty,t);
+            toggle.SetValue(Control.BackgroundProperty,Input);toggle.SetValue(Control.BorderBrushProperty,Border);
+            toggle.SetValue(Control.BorderThicknessProperty,new Thickness(1));toggle.SetValue(Control.PaddingProperty,new Thickness(8,0,8,0));
+            var selection=Node<ContentPresenter>(grid);
+            selection.SetBinding(ContentPresenter.ContentProperty,Parent("SelectionBoxItem"));
+            selection.SetValue(FrameworkElement.VerticalAlignmentProperty,VerticalAlignment.Center);
+            selection.SetValue(UIElement.IsHitTestVisibleProperty,false);
+            selection.SetValue(FrameworkElement.MarginProperty,new Thickness(8,0,24,0));
+            var popup=Node<Popup>(grid,"PART_Popup");
+            popup.SetBinding(Popup.IsOpenProperty,Parent("IsDropDownOpen"));
+            popup.SetValue(Popup.PlacementProperty,PlacementMode.Bottom);
+            popup.SetBinding(Popup.PlacementTargetProperty,Parent("."));
+            var body=Node<Border>(popup);
+            body.SetBinding(FrameworkElement.MinWidthProperty,Parent("ActualWidth"));
+            body.SetBinding(FrameworkElement.MaxHeightProperty,Parent("MaxDropDownHeight"));
+            body.SetValue(System.Windows.Controls.Border.BackgroundProperty,SurfaceRaised);
+            body.SetValue(System.Windows.Controls.Border.BorderBrushProperty,Border);
+            body.SetValue(System.Windows.Controls.Border.BorderThicknessProperty,new Thickness(1));
+            var scroll=Node<ScrollViewer>(body);scroll.SetValue(ScrollViewer.VerticalScrollBarVisibilityProperty,ScrollBarVisibility.Auto);
+            Node<ItemsPresenter>(scroll);
+            Skin<ComboBox>(r,Input,new Thickness(),grid);
+            Item<ComboBoxItem>(r,"Content",ComboBoxItem.IsSelectedProperty,SurfaceRaised,new Thickness(9,7,9,7));
+        }
+        public sealed class ScrollTrack : Track
+        {
+            public ScrollTrack()
             {
-                var row=new DockPanel();
-                var sb=NavTool(Lang.T("Settings"),"issue:settings",1);DockPanel.SetDock(sb,Dock.Right);row.Children.Add(sb);
-                var t=Text(((r.Alias??"").Length>0?r.Alias:r.Name)+": "+Lang.Show(r.Advice),12,Warn);t.TextWrapping=TextWrapping.Wrap;row.Children.Add(t);
-                lines.Add(row);
-            }
-            if(HeaderNotice.Length>0){var t=Text(Lang.Show(HeaderNotice),12,Warn);t.TextWrapping=TextWrapping.Wrap;lines.Add(t);}
-            foreach(var l in lines){var fe=l as FrameworkElement;if(fe!=null)fe.Margin=new Thickness(0,0,0,6);issuesLines.Children.Add(l);}
-            issuesLines.Visibility=lines.Count==0?Visibility.Collapsed:Visibility.Visible;
-            if(issuesEmpty!=null)issuesEmpty.Visibility=lines.Count==0?Visibility.Visible:Visibility.Collapsed;
-            IssueCount=lines.Count;UpdateIssuesTabHeader();
-        }
-        //
-        //
-        //
-        // ==== WP3 hooks ====
-        void EditableLogs(bool canEdit){/* Log filters, export and clear stay usable while attached. Export is not an edit button; Clear log is an edit button and disables with the rest. */}
-        //
-        //
-        //
-        // Free-text notice another package can raise (WP1 sets it for an untested NinjaTrader version); WP2 shows it on the Monitor page.
-        internal string HeaderNotice="";
-        // ==== WP1 header / instrument picker fields ====
-        internal Button InstPickButton, UseFrontTool;
-        internal TextBlock StateBadge, FrontNotice;
-        internal Popup InstrumentPopup;
-        internal Border InstrumentList;
-        internal Func<string[]> RecentRoots;
-        internal event Action InstrumentPicked;
-#if KINFX_SIM_TEST
-        internal TextBlock DryBadge;
-#endif
-        void BuildHeader()
-        {
-            var header=new DockPanel{Margin=new Thickness(0,0,0,14)};StatusText=Text(demo?Lang.T("DEMO · NO TRADES"):DashboardSafety.HeaderShown,11,Warn);DockPanel.SetDock(StatusText,Dock.Right);header.Children.Add(StatusText);LanguageBox=Combo(118);LanguageBox.ToolTip=Lang.T("Interface language");System.Windows.Automation.AutomationProperties.SetName(LanguageBox,Lang.T("Language"));LanguageBox.ItemsSource=Lang.Names;LanguageBox.SelectedIndex=Math.Max(0,Array.IndexOf(Lang.Codes,Lang.Current));LanguageBox.Margin=new Thickness(0,0,14,0);DockPanel.SetDock(LanguageBox,Dock.Right);header.Children.Add(LanguageBox);bool languageGuard=false;LanguageBox.SelectionChanged+=(s,e)=>{if(languageGuard||LanguageBox.SelectedIndex<0)return;string code=Lang.Codes[LanguageBox.SelectedIndex];if(code==Lang.Current)return;var ask=LanguageChanging;if(ask!=null&&!ask(code)){languageGuard=true;LanguageBox.SelectedIndex=Array.IndexOf(Lang.Codes,Lang.Current);languageGuard=false;}};var brand=new StackPanel{Orientation=Orientation.Horizontal};brand.Children.Add(Text("KINFX",20,Accent));brand.Children.Add(new TextBlock{Text=Lang.T("  /  Trade Copier"),FontSize=17,Foreground=Ink,VerticalAlignment=VerticalAlignment.Center});header.Children.Add(brand);AddRow(this,header,0);
-            var session=new Grid{Margin=new Thickness(0,0,0,6)};session.ColumnDefinitions.Add(new ColumnDefinition{Width=GridLength.Auto});session.ColumnDefinitions.Add(new ColumnDefinition{Width=new GridLength(1,GridUnitType.Star)});
-            var left=new WrapPanel{VerticalAlignment=VerticalAlignment.Center};LeaderBox=Combo(232);LeaderBox.ToolTip=Lang.T("Simulation leader account · no live opt-in");left.Children.Add(Labeled(Lang.T("Lead"),LeaderBox));InstrumentBox=Input("MES 12-26",126);InstrumentBox.ToolTip=Lang.T("Exact instrument");var instGroup=new StackPanel{Orientation=Orientation.Horizontal,Margin=new Thickness(0,0,4,6)};instGroup.Children.Add(Text(Lang.T("Inst")+"  ",11,Muted));instGroup.Children.Add(InstrumentBox);InstPickButton=Icon("\uE70D",Lang.T("Instrument picker"),"instPick",TogglePicker);instGroup.Children.Add(InstPickButton);left.Children.Add(instGroup);FollowCountText=Text(Lang.T("→  0 followers  "),12,Muted);left.Children.Add(FollowCountText);FrontNotice=Text("",11,Warn);FrontNotice.Visibility=Visibility.Collapsed;FrontNotice.Margin=new Thickness(0,0,8,6);left.Children.Add(FrontNotice);UseFrontTool=TextTool("",Lang.T("Switch the instrument to the current front contract"),"useFront",UseFront);UseFrontTool.Visibility=Visibility.Collapsed;UseFrontTool.Margin=new Thickness(0,0,8,6);left.Children.Add(UseFrontTool);Grid.SetColumn(left,0);session.Children.Add(left);
-            var right=new WrapPanel{HorizontalAlignment=HorizontalAlignment.Right,VerticalAlignment=VerticalAlignment.Center};right.Children.Add(Text(Lang.T("State")+"  ",11,Muted));StateBadge=Text(Lang.T("Stopped"),11,Muted);StateBadge.Tag="stateBadge";StateBadge.FontWeight=FontWeights.SemiBold;StateBadge.Margin=new Thickness(0,0,14,6);right.Children.Add(StateBadge);
-#if KINFX_SIM_TEST
-            DryBadge=Text(Lang.T("Dry run: off"),11,Warn);DryBadge.Tag="dryBadge";DryBadge.Margin=new Thickness(0,0,14,6);right.Children.Add(DryBadge);
-#endif
-            StartButton=Button(Lang.T("▶  Start"),()=>Send("start"),true);StartButton.ToolTip=DashboardSafety.StartTipShown;ToolTipService.SetShowOnDisabled(StartButton,true);StartButton.IsEnabled=DashboardSafety.CanExecute("start")&&!demo;right.Children.Add(StartButton);var pause=Button(Lang.T("Pause new entries"),()=>Send("pause"));pause.Tag="pause";pause.ToolTip=Lang.T("Guarded pause · new entries only");ToolTipService.SetShowOnDisabled(pause,true);right.Children.Add(pause);ResumeButton=Button(Lang.T("Resume new entries"),()=>Send("resume"));ResumeButton.Tag="resume";ResumeButton.ToolTip=Lang.T("Resume new entries after a pause · entries the leader opened while paused are NOT copied");ToolTipService.SetShowOnDisabled(ResumeButton,true);ResumeButton.Visibility=Visibility.Collapsed;right.Children.Add(ResumeButton);right.Children.Add(Icon("\uE71A",Lang.T("Stop when flat"),"stop",()=>Send("stop")));right.Children.Add(Icon("\uE72C",Lang.T("Refresh accounts"),"refresh",()=>Send("refresh")));Grid.SetColumn(right,1);session.Children.Add(right);AddRow(this,new Border{Background=Panel,BorderBrush=Line,BorderThickness=new Thickness(1),CornerRadius=new CornerRadius(7),Padding=new Thickness(12,8,12,0),Margin=new Thickness(0,0,0,10),Child=session},1);
-        }
-        // Row 2: the page container. Pages are added in order: Monitor (0), Settings (1), Logs (2).
-        void BuildSections()
-        {
-            Sections=new TabControl{Background=Canvas,Foreground=Ink,BorderBrush=Line,Padding=new Thickness(0,10,0,0),ItemContainerStyle=TabStyle()};AddRow(this,Sections,2);
-        }
-        // Page 0 (was "Copy"). Owner: UI v3 page 1 work.
-        // Page 0 (Monitor). Owner: UI v3 page 1 work.
-        void BuildMonitorPage()
-        {
-            var copy=new Grid();copy.RowDefinitions.Add(new RowDefinition{Height=GridLength.Auto});copy.RowDefinitions.Add(new RowDefinition{Height=GridLength.Auto});copy.RowDefinitions.Add(new RowDefinition{Height=new GridLength(1,GridUnitType.Star)});copy.RowDefinitions.Add(new RowDefinition{Height=GridLength.Auto});
-            var cards=new WrapPanel{Margin=new Thickness(0,0,0,10)};cardCopying=Text("0",18,Ink);cardLocked=Text("0",18,Ink);cardUnprotected=Text("0",18,Ink);cardPnl=Text("0",18,Ink);cards.Children.Add(CardBox("card:copying",Lang.T("Copying"),cardCopying));var lockedCard=CardBox("card:locked",Lang.T("Locked accounts"),cardLocked);lockedCard.Cursor=System.Windows.Input.Cursors.Hand;lockedCard.ToolTip=Lang.T("Open the Issues tab");lockedCard.MouseLeftButtonUp+=(s,e)=>{if(issuesTab!=null)Sections.SelectedItem=issuesTab;};cards.Children.Add(lockedCard);cards.Children.Add(CardBox("card:unprotected",Lang.T("Unprotected lots"),cardUnprotected));cards.Children.Add(CardBox("card:pnl",Lang.T("Today P/L"),cardPnl));AddRow(copy,cards,0);
-            var toolbar=new WrapPanel{Margin=new Thickness(0,0,0,9)};
-            search=Input("",185);search.ToolTip=Lang.T("Search account / alias / group / preset · Ctrl+F · Escape clears");toolbar.Children.Add(Labeled("⌕",search,17));filter=Combo(120);filter.ToolTip=Lang.T("Filter displayed account states");filter.ItemsSource=new[]{Lang.T("All"),Lang.T("On"),Lang.T("Paused"),Lang.T("Target")};filter.SelectedIndex=0;toolbar.Children.Add(filter);var ticks=new StackPanel{Orientation=Orientation.Horizontal,Margin=new Thickness(0,0,0,6)};ticks.Children.Add(Icon("\uE73A",Lang.T("Tick all visible followers"),"tickAll",()=>TickVisible(true),true));ticks.Children.Add(Icon("\uE711",Lang.T("Untick all visible followers"),"tickNone",()=>TickVisible(false),true));toolbar.Children.Add(ticks);groupBox=new CheckBox{Template=PlainCheckTemplate(),Content=Lang.T("Group by firm"),Foreground=Muted,Margin=new Thickness(8,6,0,0),ToolTip=Lang.T("Group account rows")};System.Windows.Automation.AutomationProperties.SetName(groupBox,Lang.T("Group by firm"));toolbar.Children.Add(groupBox);AddRow(copy,toolbar,1);columnsBarCopy=toolbar;
-            AccountGrid=GridTable();TickColumn(AccountGrid);AccountColumn(AccountGrid);Column(AccountGrid,"Alias","Alias",100,false,Lang.T("Optional display alias"));RatioColumn(AccountGrid);Column(AccountGrid,"Tgt","TargetText",78,false,Lang.T("Independent daily local profit target · account CCY / 0 = off"),null,true);Column(AccountGrid,"DLL","LossText",78,false,Lang.T("Independent daily loss limit · positive amount / 0 = off"),null,true);AtmColumn(AccountGrid);Column(AccountGrid,"Qty","Position",55,true,Lang.T("Signed position · + long / − short"),null,true);DriftColumn(AccountGrid);Column(AccountGrid,"P/L","Pnl",95,true,Lang.T("Observed session P/L in account currency · baseline is not historical daily accounting"),"N2",true);Column(AccountGrid,"Bal","BalanceText",130,true,Lang.T("CashValue in account currency; not NetLiquidation / net equity"),null,true);AccountGrid.Columns.Last().SortMemberPath="CashBalance";((DataGridTextColumn)AccountGrid.Columns.Last()).ElementStyle.Setters.Add(new Setter(FrameworkElement.ToolTipProperty,new Binding("BalanceDetail")));((DataGridTextColumn)AccountGrid.Columns.Last()).ElementStyle.Setters.Add(new Setter(System.Windows.Automation.AutomationProperties.NameProperty,new Binding("BalanceDetail")));LightColumn(AccountGrid,"Conn","ConnLight","Connection");StateColumn(AccountGrid);OffColumn(AccountGrid);FlatColumn(AccountGrid);OrderColumns(AccountGrid,CopyColumnOrder);AccountGrid.FrozenColumnCount=2;ProportionalCopyColumns(AccountGrid);AccountGrid.GroupStyle.Add(GroupHeaderStyle());AddRow(copy,AccountGrid,2);
-            // Flatten is an emergency action: NOT an edit button, so it stays usable while a session is attached (as in 121c44e).
-            var actions=new StackPanel{Orientation=Orientation.Horizontal,HorizontalAlignment=HorizontalAlignment.Right,Margin=new Thickness(0,8,0,0)};var fs=TextToolFree(Lang.T("Flatten selected"),DashboardSafety.CanExecute("flattenSelected")?Lang.T("Flatten highlighted accounts (market-closes their positions)"):Lang.T("Flatten highlighted accounts · review hold"),"flattenSelected",()=>Send("flattenSelected"));fs.Foreground=Bad;fs.IsEnabled=DashboardSafety.CanExecute("flattenSelected");var fa=TextToolFree(Lang.T("Flatten all"),DashboardSafety.CanExecute("flattenAll")?Lang.T("Flatten ALL displayed accounts (market-closes every position shown)"):Lang.T("Flatten all displayed accounts · review hold"),"flattenAll",()=>Send("flattenAll"));fa.Foreground=Bad;fa.IsEnabled=DashboardSafety.CanExecute("flattenAll");RefollowButton=TextToolFree(Lang.T("Re-follow closed accounts"),Lang.T("Tick again every follower that closed after a copied exit and is flat, connected and unlocked. Only LATER new entries are copied; nothing is caught up."),"refollow",()=>Send("refollow"));RefollowButton.IsEnabled=false;actions.Children.Insert(0,RefollowButton);actions.Children.Add(fs);actions.Children.Add(fa);AddRow(copy,actions,3);
-            Sections.Items.Add(new TabItem{Header=Lang.T("Monitor"),Content=copy});
-        }
-        // Page 1 (was "Risk"). Owner: UI v3 page 2 work.
-        // Page 1 (Settings). Owner: UI v3 page 2 work.
-        void BuildSettingsPage()
-        {
-            var risk=new Grid();risk.RowDefinitions.Add(new RowDefinition{Height=GridLength.Auto});risk.RowDefinitions.Add(new RowDefinition{Height=GridLength.Auto});risk.RowDefinitions.Add(new RowDefinition{Height=new GridLength(1,GridUnitType.Star)});risk.RowDefinitions.Add(new RowDefinition{Height=GridLength.Auto});
-            var session=new Border{Background=Panel,BorderBrush=Line,BorderThickness=new Thickness(1),CornerRadius=new CornerRadius(7),Padding=new Thickness(12,8,12,8),Margin=new Thickness(0,0,0,10)};var sessionBody=new StackPanel();sessionBody.Children.Add(Text(Lang.T("This session"),12,Muted));var tools=new WrapPanel{Margin=new Thickness(0,6,0,0)};
-            var batch=Icon("\uE713",DashboardSafety.CanExecute("batch")?Lang.T("Batch risk / presets"):Lang.T("Batch risk / presets · review hold"),"batch",()=>Send("batch"));batch.IsEnabled=DashboardSafety.CanExecute("batch");tools.Children.Add(batch);tools.Children.Add(Icon("\uE74E",Lang.T("Save settings"),"save",()=>Send("save")));tools.Children.Add(Icon("\uE787",Lang.T("Trading-day boundary / timezone"),"daySettings",()=>Send("daySettings")));tools.Children.Add(Icon("\uE769",Lang.T("Pause highlighted accounts"),"pauseSelected",()=>SetSelectedPause(true)));tools.Children.Add(Icon("\uE768",Lang.T("Resume highlighted accounts · latch unchanged / no auto-arm"),"resumeSelected",()=>SetSelectedPause(false)));
-            ShowLive=new CheckBox{Template=PlainCheckTemplate(),Content=Lang.T("Live (RO)"),Foreground=Muted,Margin=new Thickness(12,6,16,0),ToolTip=Lang.T("Display live accounts read-only · live copying blocked")};tools.Children.Add(ShowLive);if(DashboardSafety.ListAllAccounts)ShowLive.Visibility=Visibility.Collapsed;
-            tools.Children.Add(new TextBlock{Text=Lang.T("Ask before:"),Foreground=Muted,FontSize=12,VerticalAlignment=VerticalAlignment.Center,Margin=new Thickness(16,6,6,0),ToolTip=Lang.T("Untick to skip that confirmation window. Unlock and risk warnings are always asked.")});
-            Func<string,string,string,CheckBox> askSwitch=(kind,label,tip)=>{var cb=new CheckBox{Template=PlainCheckTemplate(),Content=label,Foreground=Muted,IsChecked=true,Margin=new Thickness(0,6,10,0),ToolTip=tip,Tag="ask:"+kind};System.Windows.Automation.AutomationProperties.SetName(cb,Lang.T("Ask before:")+" "+label);cb.Checked+=(s2,e2)=>{var cbk=AskChanged;if(cbk!=null)cbk(kind,true);};cb.Unchecked+=(s2,e2)=>{var cbk=AskChanged;if(cbk!=null)cbk(kind,false);};tools.Children.Add(cb);return cb;};
-            AskStartBox=askSwitch(ConfirmPrefs.Start,Lang.T("Start"),Lang.T("Confirm before Start (follower list and ratios)"));
-            AskFlatOneBox=askSwitch(ConfirmPrefs.FlatOne,Lang.T("Flat (row)"),Lang.T("Confirm before a row's Flat button closes that one account"));
-            AskFlattenBox=askSwitch(ConfirmPrefs.Flatten,Lang.T("Flatten selected / all"),Lang.T("Confirm before Flatten selected / Flatten all"));
-#if KINFX_SIM_TEST
-            DryRunBox=new CheckBox{Template=PlainCheckTemplate(),Content=Lang.T("Dry run"),Foreground=Warn,Margin=new Thickness(16,6,0,0),ToolTip=Lang.T("DRY RUN: decide and log every order, cancel and flatten as \"DRY RUN would send ...\" but send NOTHING. Fixed for the whole session: change it only while stopped.")};tools.Children.Add(DryRunBox);
-#endif
-            tools.Children.Add(AvgWarnControl());
-            sessionBody.Children.Add(tools);columnsBarRisk=tools;session.Child=sessionBody;var top=new StackPanel();top.Children.Add(session);BuildNotifySection(top);AddRow(risk,top,0);
-            var bulkSection=new Border{Background=Panel,BorderBrush=Line,BorderThickness=new Thickness(1),CornerRadius=new CornerRadius(7),Padding=new Thickness(12,8,12,8),Margin=new Thickness(0,0,0,10)};var bulkBody=new StackPanel();bulkBody.Children.Add(Text(Lang.T("Bulk edit (highlighted follower accounts · only while stopped)"),12,Muted));var bulkRow=new WrapPanel{Margin=new Thickness(0,6,0,0)};
-            bulkField=Combo(150);bulkField.Tag="bulkField";bulkField.ToolTip=Lang.T("Which setting to change on highlighted accounts");bulkField.ItemsSource=BulkFields.Select(BulkFieldLabel).ToArray();bulkField.SelectedIndex=0;bulkRow.Children.Add(bulkField);
-            bulkValue=Input("",78);bulkValue.Tag="bulkValue";bulkValue.ToolTip=Lang.T("Amount for the highlighted accounts · account currency · 0 = off");System.Windows.Automation.AutomationProperties.SetName(bulkValue,Lang.T("Bulk amount"));bulkRow.Children.Add(bulkValue);
-            bulkValueCombo=Combo(130);bulkValueCombo.Tag="bulkValueCombo";bulkValueCombo.ToolTip=Lang.T("Value for the highlighted accounts");bulkRow.Children.Add(bulkValueCombo);
-            bulkRow.Children.Add(TextTool(Lang.T("Apply"),Lang.T("Apply the chosen setting to the highlighted follower accounts"),"bulkApply",()=>BulkClick(BulkFieldCode(),BulkFieldValue())));
-            bulkRow.Children.Add(TextTool(Lang.T("From Leader"),Lang.T("Copy the leader row's Tgt / DLL / ATM to highlighted followers (all visible if none highlighted). One-time copy; edit any row afterwards. Ratio and ticks are not copied."),"bulkLeader",()=>BulkLeaderClick()));
-            bulkBar=bulkRow;bulkBar.Tag="bulkbar";bulkField.SelectionChanged+=(s,e)=>UpdateBulkValueControl();UpdateBulkValueControl();bulkBody.Children.Add(bulkRow);bulkSection.Child=bulkBody;AddRow(risk,bulkSection,1);
-            RiskGrid=GridTable();Column(RiskGrid,"Acct","Name",140,true,Lang.T("Broker account"));Column(RiskGrid,"Alias","Alias",100,false,Lang.T("Display alias"));Column(RiskGrid,"Grp","Group",80,false,Lang.T("Account group"));Column(RiskGrid,"Tgt","TargetText",100,false,Lang.T("Daily local profit target · 0 = off"),null,true);Column(RiskGrid,"DLL","LossText",100,false,Lang.T("Daily loss limit · positive value / 0 = off"),null,true);FlatOnLimitColumn(RiskGrid);AutoRefollowColumn(RiskGrid);Column(RiskGrid,"Max","MaxText",60,false,Lang.T("Maximum exact-instrument contracts"),null,true);RiskGrid.Columns.Last().SortMemberPath="MaxContracts";var maxCol=(DataGridTextColumn)RiskGrid.Columns.Last();var maxCellStyle=new Style(typeof(DataGridCell),RiskGrid.CellStyle);var maxDefault=new DataTrigger{Binding=new Binding("MaxIsDefault"),Value=true};maxDefault.Setters.Add(new Setter(Control.BorderBrushProperty,Warn));maxDefault.Setters.Add(new Setter(Control.BorderThicknessProperty,new Thickness(1)));maxDefault.Setters.Add(new Setter(FrameworkElement.ToolTipProperty,Lang.T("Max is still 1: a leader order larger than this is skipped entirely")));maxCellStyle.Triggers.Add(maxDefault);maxCol.CellStyle=maxCellStyle;RatioColumn(RiskGrid);Column(RiskGrid,"P/L","Pnl",95,true,Lang.T("Observed session P/L"),"N2",true);Column(RiskGrid,"CCY","Currency",55,true,Lang.T("Account currency"));Column(RiskGrid,"To Tgt","TargetRemaining",80,true,Lang.T("Amount remaining to daily target (read-only, computed from P/L)"),null,true);Column(RiskGrid,"Loss left","LossRemaining",80,true,Lang.T("How much more can be lost before the daily loss limit (read-only, computed from P/L)"),null,true);Column(RiskGrid,"Qty","Position",50,true,Lang.T("Signed position"),null,true);Column(RiskGrid,"Conn","ConnectionShown",85,true,Lang.T("Connection status"));((DataGridTextColumn)RiskGrid.Columns.Last()).SortMemberPath="Connection";Column(RiskGrid,"St","StatusShown",95,true,Lang.T("Copier / risk state"));((DataGridTextColumn)RiskGrid.Columns.Last()).SortMemberPath="Status";FullTextTip(RiskGrid,"StatusShown");Column(RiskGrid,"Preset","Preset",95,true,Lang.T("Editable firm template"));FullTextTip(RiskGrid,"Preset");Column(RiskGrid,"Cons","ConsistencyAdvice",95,true,Lang.T("Consistency advisory · not a broker guarantee"));FullTextTip(RiskGrid,"ConsistencyAdvice");OrderColumns(RiskGrid,RiskColumnOrder);
-            var action=new FrameworkElementFactory(typeof(Button));CompactCellButton(action,28);action.SetValue(Control.TemplateProperty,OffTemplate());action.SetValue(ContentControl.ContentProperty,"\uE713");action.SetValue(Control.FontFamilyProperty,new FontFamily("Segoe Fluent Icons, Segoe MDL2 Assets"));action.SetValue(Control.BackgroundProperty,Panel);action.SetValue(Control.ForegroundProperty,Ink);action.SetValue(Control.BorderBrushProperty,Line);action.SetValue(Control.PaddingProperty,new Thickness(4,1,4,1));action.SetValue(FrameworkElement.ToolTipProperty,Lang.T("Account risk / template / history"));var gearStyle=new Style(typeof(Button));var gearLocked=new DataTrigger{Binding=new Binding("IsReadOnly"){RelativeSource=new RelativeSource(RelativeSourceMode.FindAncestor,typeof(DataGrid),1)},Value=true};gearLocked.Setters.Add(new Setter(UIElement.IsEnabledProperty,false));gearStyle.Triggers.Add(gearLocked);action.SetValue(FrameworkElement.StyleProperty,gearStyle);action.AddHandler(ButtonBase.ClickEvent,new RoutedEventHandler((s,e)=>{if(!editable){e.Handled=true;return;}var r=(s as FrameworkElement).DataContext as AccountRow;if(r!=null&&RowSettings!=null)RowSettings(r);}));RiskGrid.Columns.Add(new DataGridTemplateColumn{Header="⚙",Width=40,CellTemplate=new DataTemplate{VisualTree=action}});AddRow(risk,RiskGrid,2);
-            AddRow(risk,new TextBlock{Text=Lang.T("OFF cancels owned entries, retains exits · Re-follow explicit / only when clean · ATM OFF may be unprotected · Local guards only"),Foreground=Muted,FontSize=11,TextWrapping=TextWrapping.Wrap,Margin=new Thickness(0,10,0,0)},3);Sections.Items.Add(new TabItem{Header=Lang.T("Settings"),Content=risk});
-        }
-        // Page 2 (Logs). Owner: UI v3 page 3 work.
-        void BuildLogPage()
-        {
-            var logPanel=new Grid();logPanel.RowDefinitions.Add(new RowDefinition{Height=GridLength.Auto});logPanel.RowDefinitions.Add(new RowDefinition{Height=GridLength.Auto});logPanel.RowDefinitions.Add(new RowDefinition{Height=new GridLength(1,GridUnitType.Star)});
-            AddRow(logPanel,new TextBlock{Text=DashboardSafety.LogNoteShown,Foreground=Warn,FontSize=12,TextWrapping=TextWrapping.Wrap,Margin=new Thickness(0,0,0,10)},0);
-            var logTools=new WrapPanel{Margin=new Thickness(0,0,0,8)};
-            LogLevelBox=Combo(96);LogLevelBox.Tag="logLevel";LogLevelBox.ItemsSource=new[]{Lang.T("All")}.Concat(LogClassifier.Levels.Select(x=>Lang.T(x))).ToArray();LogLevelBox.SelectedIndex=0;LogLevelBox.ToolTip=Lang.T("Show only one severity level");LogLevelBox.SelectionChanged+=(s,e)=>{if(logView!=null)logView.Refresh();};logTools.Children.Add(Labeled(Lang.T("Level"),LogLevelBox));
-            LogAccountBox=Combo(150);LogAccountBox.Tag="logAccount";LogAccountBox.ToolTip=Lang.T("Show only one account");LogAccountBox.DropDownOpened+=(s,e)=>RefreshLogAccounts();LogAccountBox.SelectionChanged+=(s,e)=>{if(logView!=null)logView.Refresh();};RefreshLogAccounts();logTools.Children.Add(Labeled(Lang.T("Account"),LogAccountBox));
-            LogSearchBox=Input("",150);LogSearchBox.Tag="logSearch";LogSearchBox.ToolTip=Lang.T("Search the log text");LogSearchBox.TextChanged+=(s,e)=>{if(logView!=null)logView.Refresh();};logTools.Children.Add(Labeled("⌕",LogSearchBox,17));
-            LogAutoBox=new CheckBox{Template=PlainCheckTemplate(),Content=Lang.T("Auto-scroll"),Foreground=Muted,IsChecked=true,Margin=new Thickness(0,2,10,0),Tag="logAuto"};logTools.Children.Add(LogAutoBox);
-            LogPlainBox=new CheckBox{Template=PlainCheckTemplate(),Content=Lang.T("Plain text"),Foreground=Muted,Margin=new Thickness(0,2,10,0),Tag="logPlain"};logTools.Children.Add(LogPlainBox);
-            logTools.Children.Add(TextToolFree(Lang.T("Export (account names masked)"),Lang.T("Write this log to a file with account names masked"),"logExport",()=>{var cb=ExportLog;if(cb!=null)cb();}));
-            logTools.Children.Add(TextTool(Lang.T("Clear log"),Lang.T("Clear this log view (does not affect settings, orders or saved latches)"),"logClear",()=>{ClearLog();var cb=ClearQueue;if(cb!=null)cb();}));
-            AddRow(logPanel,logTools,1);
-            var body=new Grid();
-            LogGrid=GridTable();LogGrid.IsReadOnly=true;LogGrid.Tag="logGrid";BuildLogColumns();
-            LogBox=Input("",double.NaN);LogBox.IsReadOnly=true;LogBox.FontFamily=new FontFamily("Consolas");LogBox.FontSize=12;LogBox.Foreground=Brush("#E4E1EC");LogBox.VerticalContentAlignment=VerticalAlignment.Top;LogBox.VerticalScrollBarVisibility=ScrollBarVisibility.Auto;LogBox.HorizontalScrollBarVisibility=ScrollBarVisibility.Auto;LogBox.Visibility=Visibility.Collapsed;LogBox.Tag="logPlainBox";
-            body.Children.Add(LogGrid);body.Children.Add(LogBox);
-            LogPlainBox.Checked+=(s,e)=>SetLogView(true);LogPlainBox.Unchecked+=(s,e)=>SetLogView(false);
-            AddRow(logPanel,body,2);
-            logTab=new TabItem{Header=Lang.T("Logs"),Content=logPanel};Sections.Items.Add(logTab);
-            logView=CollectionViewSource.GetDefaultView(logRows);logView.Filter=LogMatches;LogGrid.ItemsSource=logView;
-            Sections.SelectionChanged+=(s,e)=>{if(Sections.SelectedIndex==2){LogUnseen=0;UpdateLogTabHeader();RefreshLogAccounts();}};
-            Sections.SelectedIndex=0;
-        }
-        void BuildLogColumns()
-        {
-            LogGrid.Columns.Add(new DataGridTextColumn{Header=Lang.T("Time"),Binding=new Binding("Time"){Mode=BindingMode.OneWay,StringFormat="HH:mm:ss",ConverterCulture=CultureInfo.InvariantCulture},Width=78,IsReadOnly=true});
-            var lvl=new FrameworkElementFactory(typeof(TextBlock));lvl.SetBinding(TextBlock.TextProperty,new Binding("LevelText"){Mode=BindingMode.OneWay});lvl.SetValue(FrameworkElement.MarginProperty,new Thickness(9,0,9,0));lvl.SetValue(FrameworkElement.VerticalAlignmentProperty,VerticalAlignment.Center);
-            // No local Foreground on the cell: a local value outranks these style triggers and every level would stay Muted.
-            var lvStyle=new Style(typeof(TextBlock));lvStyle.Setters.Add(new Setter(TextBlock.ForegroundProperty,Muted));LogLevelTrigger(lvStyle,"Info",Muted);LogLevelTrigger(lvStyle,"Order",Good);LogLevelTrigger(lvStyle,"Warn",Warn);LogLevelTrigger(lvStyle,"Lock",Bad);LogLevelTrigger(lvStyle,"Error",Bad,true);lvl.SetValue(FrameworkElement.StyleProperty,lvStyle);
-            LogGrid.Columns.Add(new DataGridTemplateColumn{Header=Lang.T("Level"),Width=62,IsReadOnly=true,CellTemplate=new DataTemplate{VisualTree=lvl}});
-            var acct=new DataGridTextColumn{Header=Lang.T("Account"),Binding=new Binding("Account"){Mode=BindingMode.OneWay},Width=150,IsReadOnly=true};acct.ElementStyle=LogTextStyle("Account");LogGrid.Columns.Add(acct);
-            LogGrid.Columns.Add(new DataGridTextColumn{Header=Lang.T("Category"),Binding=new Binding("CategoryText"){Mode=BindingMode.OneWay},Width=92,IsReadOnly=true});
-            var msg=new DataGridTextColumn{Header=Lang.T("Message"),Binding=new Binding("MessageText"){Mode=BindingMode.OneWay},Width=new DataGridLength(1,DataGridLengthUnitType.Star),MinWidth=200,IsReadOnly=true};msg.ElementStyle=LogTextStyle("MessageText");LogGrid.Columns.Add(msg);
-        }
-        static Style LogTextStyle(string tooltipPath)
-        {
-            var s=new Style(typeof(TextBlock));s.Setters.Add(new Setter(TextBlock.TextTrimmingProperty,TextTrimming.CharacterEllipsis));if(!string.IsNullOrEmpty(tooltipPath))s.Setters.Add(new Setter(FrameworkElement.ToolTipProperty,new Binding(tooltipPath){Mode=BindingMode.OneWay}));return s;
-        }
-        static void LogLevelTrigger(Style s,string level,Brush brush,bool bold=false)
-        {
-            var t=new DataTrigger{Binding=new Binding("Level"),Value=level};t.Setters.Add(new Setter(TextBlock.ForegroundProperty,brush));if(bold)t.Setters.Add(new Setter(TextBlock.FontWeightProperty,FontWeights.Bold));s.Triggers.Add(t);
-        }
-        void RefreshLogAccounts()
-        {
-            int keep=LogAccountBox.SelectedIndex;
-            var items=new List<string>{Lang.T("All")};
-            foreach(var r in Rows)items.Add(string.IsNullOrEmpty(r.Alias)?r.Name:r.Alias);
-            LogAccountBox.ItemsSource=items.ToArray();LogAccountBox.SelectedIndex=(keep>=0&&keep<items.Count)?keep:0;
-            if(logView!=null)logView.Refresh();
-        }
-        bool LogMatches(object o)
-        {
-            var l=o as LogLine;if(l==null)return false;
-            int li=LogLevelBox==null?0:LogLevelBox.SelectedIndex;if(li>0&&li<=LogClassifier.Levels.Length&&l.Level!=LogClassifier.Levels[li-1])return false;
-            if(LogAccountBox!=null&&LogAccountBox.SelectedIndex>0){string sel=LogAccountBox.SelectedItem as string;string want=null;if(sel!=null){var row=Rows.FirstOrDefault(r=>r.Name==sel||r.Alias==sel);if(row!=null)want=row.Name;}if(want!=null&&l.Account!=want)return false;}
-            string q=LogSearchBox==null?"":(LogSearchBox.Text??"").Trim();if(q.Length>0&&(l.Text??"").IndexOf(q,StringComparison.OrdinalIgnoreCase)<0)return false;
-            return true;
-        }
-        void SetLogView(bool plain)
-        {
-            if(LogGrid!=null)LogGrid.Visibility=plain?Visibility.Collapsed:Visibility.Visible;
-            if(LogBox!=null)LogBox.Visibility=plain?Visibility.Visible:Visibility.Collapsed;
-            RebuildPlain();
-            if(plain&&LogBox!=null)LogBox.ScrollToEnd();
-        }
-        // Plain text is only kept while the plain view is shown (review: an always-on string copy grew without bound on the UI thread).
-        // It is rebuilt from logRows (capped at 2000) when the view is opened, then appended with AppendText (no full copy per line).
-        bool PlainShown{get{return LogPlainBox!=null&&LogPlainBox.IsChecked==true;}}
-        static string PlainLine(LogLine l){return l.Time.ToString("HH:mm:ss",CultureInfo.InvariantCulture)+"  "+Lang.Show(l.Text);}
-        void AppendLogPlain(LogLine l)
-        {
-            if(LogBox==null||!PlainShown)return;
-            if(LogBox.LineCount>2200){RebuildPlain();return;}
-            LogBox.AppendText((LogBox.Text.Length==0?"":Environment.NewLine)+PlainLine(l));
-        }
-        void RebuildPlain(){if(LogBox==null)return;LogBox.Text=PlainShown?string.Join(Environment.NewLine,logRows.Select(PlainLine)):"";}
-        void UpdateLogTabHeader(){if(logTab!=null)logTab.Header=LogUnseen>0?Lang.T("Logs")+" ("+LogUnseen+")":Lang.T("Logs");}
-        void ScrollLogToEnd()
-        {
-            if(LogGrid!=null&&logRows.Count>0)LogGrid.ScrollIntoView(logRows[logRows.Count-1]);
-            if(LogBox!=null&&LogPlainBox!=null&&LogPlainBox.IsChecked==true)LogBox.ScrollToEnd();
-        }
-        internal void AddLog(LogLine l)
-        {
-            if(l==null)return;
-            while(logRows.Count>=2000)logRows.RemoveAt(0);
-            logRows.Add(l);
-            if((l.Level=="Warn"||l.Level=="Lock"||l.Level=="Error")&&Sections.SelectedIndex!=2)LogUnseen++;
-            UpdateLogTabHeader();AppendLogPlain(l);
-            if(LogAutoBox!=null&&LogAutoBox.IsChecked==true&&Sections.SelectedIndex==2)ScrollLogToEnd();
-        }
-        internal void RebuildLog(IEnumerable<LogLine> lines,string plainText)
-        {
-            logRows.Clear();if(lines!=null)foreach(var l in lines)if(l!=null)logRows.Add(l);
-            if(LogBox!=null){RebuildPlain();LogBox.ScrollToEnd();}
-            UpdateLogTabHeader();
-        }
-        // Display order for the account tables: leader first, then the clicked column (if any), then the original account order.
-        // A full comparer (not SortDescriptions) because WPF's sort is not stable and would shuffle followers with equal keys.
-        sealed class LeaderFirstOrder : System.Collections.IComparer
-        {
-            readonly IList<AccountRow> rows;readonly System.Reflection.PropertyInfo prop;readonly int sign;
-            public LeaderFirstOrder(IList<AccountRow> rows,string path,ListSortDirection dir){this.rows=rows;prop=string.IsNullOrEmpty(path)?null:typeof(AccountRow).GetProperty(path);sign=dir==ListSortDirection.Descending?-1:1;}
-            public int Compare(object x,object y)
-            {
-                var a=x as AccountRow;var b=y as AccountRow;if(a==null||b==null)return 0;
-                int c=a.LeaderRank.CompareTo(b.LeaderRank);if(c!=0)return c;
-                if(prop!=null){c=sign*System.Collections.Comparer.DefaultInvariant.Compare(prop.GetValue(a,null),prop.GetValue(b,null));if(c!=0)return c;}
-                return rows.IndexOf(a).CompareTo(rows.IndexOf(b));
+                var grip=Node<Border>();grip.SetValue(System.Windows.Controls.Border.BackgroundProperty,Border);
+                grip.SetValue(System.Windows.Controls.Border.CornerRadiusProperty,new CornerRadius(5));
+                grip.SetValue(FrameworkElement.MarginProperty,new Thickness(2));
+                Thumb=new Thumb{Template=new ControlTemplate(typeof(Thumb)){VisualTree=grip}};
+                var hit=Node<Border>();hit.SetValue(System.Windows.Controls.Border.BackgroundProperty,Brushes.Transparent);
+                var empty=new ControlTemplate(typeof(RepeatButton)){VisualTree=hit};
+                DecreaseRepeatButton=new RepeatButton{Template=empty};
+                IncreaseRepeatButton=new RepeatButton{Template=empty};
+                Loaded+=(s,e)=>{
+                    bool h=Orientation==Orientation.Horizontal;
+                    DecreaseRepeatButton.Command=h?ScrollBar.PageLeftCommand:ScrollBar.PageUpCommand;
+                    IncreaseRepeatButton.Command=h?ScrollBar.PageRightCommand:ScrollBar.PageDownCommand;
+                };
             }
         }
-        // Column-header sort that keeps the leader row on top. Replaces DataGrid's default, which clears every SortDescription.
-        void SortKeepingLeaderFirst(object sender,DataGridSortingEventArgs e)
+        static void Scroll(ResourceDictionary r)
         {
-            var g=sender as DataGrid;var col=e.Column;if(g==null||col==null||string.IsNullOrEmpty(col.SortMemberPath))return;
-            e.Handled=true;
-            try{g.CommitEdit(DataGridEditingUnit.Row,true);}catch(InvalidOperationException){return;}
-            var dir=col.SortDirection==ListSortDirection.Ascending?ListSortDirection.Descending:ListSortDirection.Ascending;
-            foreach(var grid in new[]{AccountGrid,RiskGrid})foreach(var c in grid.Columns)if(c!=col)c.SortDirection=null;
-            col.SortDirection=dir;
-            ((ListCollectionView)view).CustomSort=new LeaderFirstOrder(Rows,col.SortMemberPath,dir);
+            var track=Node<ScrollTrack>(null,"PART_Track");
+            track.SetBinding(Track.OrientationProperty,Parent("Orientation"));
+            track.SetValue(Track.IsDirectionReversedProperty,true);
+            var style=Skin<ScrollBar>(r,Surface,new Thickness(),track);
+            var template=Template(style);
+            style.Setters.Add(new Setter(FrameworkElement.WidthProperty,13d));
+            var horizontal=new Trigger{Property=ScrollBar.OrientationProperty,Value=Orientation.Horizontal};
+            horizontal.Setters.Add(new Setter(FrameworkElement.WidthProperty,double.NaN));
+            horizontal.Setters.Add(new Setter(FrameworkElement.HeightProperty,13d));style.Triggers.Add(horizontal);
+            When(template,ScrollBar.OrientationProperty,Orientation.Horizontal,"PART_Track",Track.IsDirectionReversedProperty,false);
         }
-        // Re-sorts after the leader changes (Role is not a live-sorted property). Skipped while a cell is being edited.
-        public void ResortLeaderFirst()
+        internal static void Apply(FrameworkElement root)
         {
-            try{AccountGrid.CommitEdit(DataGridEditingUnit.Row,true);RiskGrid.CommitEdit(DataGridEditingUnit.Row,true);view.Refresh();}
-            catch(InvalidOperationException){}
+            root.UseLayoutRounding=true;root.SnapsToDevicePixels=true;
+            root.SetValue(TextElement.FontFamilyProperty,Font);root.SetValue(TextElement.ForegroundProperty,TextPrimary);
+            root.SetValue(TextElement.FontSizeProperty,13d);
+            var r=root.Resources;
+            r[SystemColors.WindowBrushKey]=Input;r[SystemColors.ControlBrushKey]=Surface;
+            r[SystemColors.WindowTextBrushKey]=TextPrimary;r[SystemColors.ControlTextBrushKey]=TextPrimary;
+            r[SystemColors.HighlightBrushKey]=Selected;r[SystemColors.HighlightTextBrushKey]=TextPrimary;
+            var pad=new Thickness(9,4,9,4);
+            var frame=Frame();Presenter(frame).SetBinding(FrameworkElement.HorizontalAlignmentProperty,Parent("HorizontalContentAlignment"));
+            var button=Template(Skin<Button>(r,SurfaceRaised,pad,frame,true));
+            When(button,ButtonBase.IsPressedProperty,true,"Frame",UIElement.OpacityProperty,0.75);
+            frame=Frame();Node<ScrollViewer>(frame,"PART_ContentHost");
+            var text=Skin<TextBox>(r,Input,new Thickness(8,4,8,4),frame,true);
+            text.Setters.Add(new Setter(TextBoxBase.CaretBrushProperty,Gold));
+            text.Setters.Add(new Setter(TextBoxBase.SelectionBrushProperty,Gold));
+            Choice<CheckBox>(r,false);Choice<RadioButton>(r,true);Combo(r);Scroll(r);
+            Skin<ListBox>(r,Input,new Thickness(2));
+            Item<ListBoxItem>(r,"Content",ListBoxItem.IsSelectedProperty,Input,new Thickness(8,8,8,8));
+            Skin<DataGrid>(r,Surface,new Thickness());
+            Item<DataGridColumnHeader>(r,"Content",null,SurfaceRaised,new Thickness(6,5,6,5));
+            frame=Frame();Presenter(frame);
+            var cell=Skin<DataGridCell>(r,Brushes.Transparent,new Thickness(5,0,5,0),frame);
+            cell.Setters.Add(new Setter(Control.ForegroundProperty,new Binding("Foreground"){RelativeSource=new RelativeSource(RelativeSourceMode.FindAncestor,typeof(DataGridRow),1)}));
+            frame=Frame();Node<DataGridCellsPresenter>(frame);
+            var row=Template(Skin<DataGridRow>(r,Surface,new Thickness(),frame));
+            When(row,UIElement.IsMouseOverProperty,true,"Frame",System.Windows.Controls.Border.BackgroundProperty,Hover);
+            When(row,DataGridRow.IsSelectedProperty,true,"Frame",System.Windows.Controls.Border.BackgroundProperty,Selected);
+            var tabs=Node<DockPanel>();var strip=Node<TabPanel>(tabs);
+            strip.SetValue(DockPanel.DockProperty,Dock.Top);strip.SetValue(Panel.IsItemsHostProperty,true);
+            var page=Node<ContentPresenter>(tabs,"PART_SelectedContentHost");page.SetValue(ContentPresenter.ContentSourceProperty,"SelectedContent");
+            Skin<TabControl>(r,Canvas,new Thickness(),tabs);
+            Item<TabItem>(r,"Header",TabItem.IsSelectedProperty,Canvas,new Thickness(18,9,18,9));
+            var tab=(Style)r[typeof(TabItem)];var active=new Trigger{Property=TabItem.IsSelectedProperty,Value=true};
+            active.Setters.Add(new Setter(Control.ForegroundProperty,Gold));tab.Triggers.Add(active);
+            frame=Frame();Node<ItemsPresenter>(Node<ScrollViewer>(frame));
+            Skin<ContextMenu>(r,SurfaceRaised,new Thickness(4),frame,true);
+            Item<MenuItem>(r,"Header",MenuItem.IsHighlightedProperty,SurfaceRaised,pad);
+            frame=Frame();Presenter(frame);
+            var tip=Skin<ToolTip>(r,SurfaceRaised,pad,frame,true);
+            tip.Setters.Add(new Setter(FrameworkElement.MaxWidthProperty,520d));
         }
-        // Column order by importance (user request). Monitor: who -> is it safe (state, connection) -> exposure (qty, P/L, balance) ->
-        // sizing and limits -> row actions on the far right. Settings: who -> sizing (Ratio, Max) -> limits -> distance to limits -> live values -> notes.
-        internal static readonly string[] CopyColumnOrder={"On","Acct","Alias","State","Conn","Qty","Drift","P/L","Bal","Ratio","Tgt","DLL","ATM","Off","Flat"};
-        internal static readonly string[] RiskColumnOrder={"Acct","Alias","Grp","Preset","Ratio","Max","Tgt","DLL","FlatLim","AutoRefollow","To Tgt","Loss left","P/L","Qty","CCY","St","Conn","Cons"};
-        static void OrderColumns(DataGrid g,string[] keys)
-        {
-            int at=0;
-            foreach(var k in keys){var c=g.Columns.FirstOrDefault(x=>ColumnKey(x)==k);if(c==null)continue;int from=g.Columns.IndexOf(c);if(from!=at)g.Columns.Move(from,at);at++;}
-        }
-        // Page 3 (Issues): locks, settings notes and the header notice, with Unlock all. Its own tab so the Monitor table keeps
-        // the full height when many accounts are listed (user request). Appended last so the Monitor/Settings/Logs indexes do not move.
-        TabItem issuesTab;int IssueCount;string issuesSignature;
-        void BuildIssuesPage()
-        {
-            var page=new Grid{Tag="banner"};page.RowDefinitions.Add(new RowDefinition{Height=GridLength.Auto});page.RowDefinitions.Add(new RowDefinition{Height=new GridLength(1,GridUnitType.Star)});
-            var head=new DockPanel{Margin=new Thickness(0,0,0,10)};
-            var unlock=TextTool(Lang.T("Unlock all"),Lang.T("Unlock every locked follower that is flat, connected and no longer at a risk limit (one confirmation). The others stay locked with their reason in Logs. Does NOT start copying."),"unlockAll",()=>Send("unlockAll"));
-            DockPanel.SetDock(unlock,Dock.Left);head.Children.Add(unlock);
-            issuesEmpty=Text(Lang.T("No locks or notes."),12,Muted);issuesEmpty.Margin=new Thickness(12,0,0,0);head.Children.Add(issuesEmpty);
-            AddRow(page,head,0);
-            issuesLines=new StackPanel{Tag="issues"};
-            var scroll=new ScrollViewer{VerticalScrollBarVisibility=ScrollBarVisibility.Auto,HorizontalScrollBarVisibility=ScrollBarVisibility.Disabled,Content=issuesLines};
-            AddRow(page,scroll,1);
-            issuesTab=new TabItem{Header=Lang.T("Issues"),Content=page};Sections.Items.Add(issuesTab);
-        }
-        TextBlock issuesEmpty;
-        void UpdateIssuesTabHeader(){if(issuesTab==null)return;issuesTab.Header=IssueCount>0?Lang.T("Issues")+" ("+IssueCount+")":Lang.T("Issues");issuesTab.Foreground=IssueCount>0?Warn:null;}
-        // Row 3 footer: counts, session text, advice and locked lines.
-        void BuildFooter()
-        {
-            var footer=new DockPanel{Margin=new Thickness(0,10,0,0)};lockedLine=Text("",12,Bad);lockedLine.FontWeight=FontWeights.SemiBold;lockedLine.Margin=new Thickness(12,0,12,0);DockPanel.SetDock(lockedLine,Dock.Right);footer.Children.Add(lockedLine);adviceLine=Text("",12,Warn);adviceLine.Margin=new Thickness(12,0,12,0);DockPanel.SetDock(adviceLine,Dock.Right);footer.Children.Add(adviceLine);selection=Text("",12,Muted);DockPanel.SetDock(selection,Dock.Right);footer.Children.Add(selection);SessionText=Text(Lang.T("Disarmed"),11,Muted);SessionText.Margin=new Thickness(12,0,12,0);DockPanel.SetDock(SessionText,Dock.Right);footer.Children.Add(SessionText);summary=Text("",12,Muted);footer.Children.Add(summary);AddRow(this,footer,3);
-        }
-        void OnFollowRequested(AccountRow row,bool enabled){if(!demo&&FollowRow!=null)FollowRow(row,enabled);UpdateCards();}
-        bool Matches(object value){var r=value as AccountRow;if(r==null)return false;string q=search.Text.Trim();if(q.Length>0&&!(r.Name+" "+r.Alias+" "+r.Group+" "+r.Preset).ToLowerInvariant().Contains(q.ToLowerInvariant()))return false;int f=filter.SelectedIndex;return f==1?r.Enabled:f==2?r.Paused||r.Latch.Locked:f==3?r.Status=="Target hit":true;}
-        void Send(string c){if(demo||!DashboardSafety.CanExecute(c))return;var cmd=Command;if(cmd!=null)cmd(c);}
-        public bool GroupByAccount{get{return view.GroupDescriptions.Count>0;}set{view.GroupDescriptions.Clear();if(value)view.GroupDescriptions.Add(new PropertyGroupDescription("Group"));if(groupBox!=null&&groupBox.IsChecked!=value)groupBox.IsChecked=value;}}
-        public bool FocusSearch(){if(!search.IsEnabled)return false;Sections.SelectedIndex=0;search.Focus();search.SelectAll();return true;}
-        public void SelectAllAccounts(){search.Clear();filter.SelectedIndex=0;view.Refresh();AccountGrid.SelectAll();}
-        public void SelectVisible(){AccountGrid.UnselectAll();foreach(var r in view.Cast<AccountRow>())AccountGrid.SelectedItems.Add(r);}
-        public void TickVisible(bool on){if(!editable)return;foreach(var r in view.Cast<AccountRow>().ToArray())if(r.CanFollow){r.Enabled=on;r.Changed();}UpdateCards();}
+    }
 
-        public string SelectionSummary {get{return selection.Text;}}
-        static IEnumerable<TextBox> Inputs(DependencyObject parent)
-        {for(int i=0;i<VisualTreeHelper.GetChildrenCount(parent);i++){var child=VisualTreeHelper.GetChild(parent,i);var input=child as TextBox;if(input!=null)yield return input;foreach(var nested in Inputs(child))yield return nested;}}
+    internal static class ControlFactory
+    {
+        internal static T Identify<T>(T element,string key) where T:FrameworkElement
+        {
+            System.Windows.Automation.AutomationProperties.SetAutomationId(element,key);
+            System.Windows.Automation.AutomationProperties.SetName(element,Lang.T(key));return element;
+        }
+        internal static TextBlock Text(string value,Brush ink=null,double size=13,bool number=false)
+        {
+            return new TextBlock{Text=value,Foreground=ink??CopierTheme.TextPrimary,FontSize=size,
+                FontFamily=number?CopierTheme.Mono:CopierTheme.Font,TextWrapping=TextWrapping.Wrap,
+                VerticalAlignment=VerticalAlignment.Center,Margin=new Thickness(0,3,0,3)};
+        }
+        internal static Button Button(string key,Action action,bool primary=false,bool danger=false)
+        {
+            var b=Identify(new Button{Content=Lang.T(key),HorizontalContentAlignment=HorizontalAlignment.Center,
+                Background=primary?CopierTheme.Gold:CopierTheme.SurfaceRaised,
+                Foreground=primary?CopierTheme.DarkInk:danger?CopierTheme.Crimson:CopierTheme.TextPrimary,
+                MinHeight=34,Margin=new Thickness(0,3,6,3)},key);
+            b.Click+=(s,e)=>action();return b;
+        }
+        internal static CheckBox Check(string key,bool on=false)
+        {return Identify(new CheckBox{Content=Lang.T(key),IsChecked=on,MinHeight=28,VerticalContentAlignment=VerticalAlignment.Center,Margin=new Thickness(0,5,12,5)},key);}
+        internal static TextBox Input(string key,string value="",double width=172)
+        {
+            var box=Identify(new TextBox{Text=value,Width=width,MinHeight=32,VerticalContentAlignment=VerticalAlignment.Center,
+                Margin=new Thickness(0,4,8,4),ToolTip=Lang.T(key)},key);
+            // WPF creates a system-colored edit menu outside the logical tree unless supplied explicitly.
+            var menu=new ContextMenu();box.ContextMenu=menu;
+            menu.Opened+=(s,e)=>{
+                if(menu.Items.Count>0)return;
+                CopierTheme.Apply(menu);
+                foreach(var command in new[]{System.Windows.Input.ApplicationCommands.Cut,System.Windows.Input.ApplicationCommands.Copy,
+                    System.Windows.Input.ApplicationCommands.Paste,System.Windows.Input.ApplicationCommands.SelectAll})
+                    menu.Items.Add(new MenuItem{Header=Lang.T(command==System.Windows.Input.ApplicationCommands.Copy?"Copy text":
+                        command==System.Windows.Input.ApplicationCommands.SelectAll?"Select All":command.Name),Command=command,CommandTarget=box});
+            };
+            return box;
+        }
+        internal static ComboBox Combo(string key,IEnumerable<string> options,double width=174)
+        {return Identify(new ComboBox{ItemsSource=options.ToArray(),Width=width,SelectedIndex=0,MinHeight=32,MaxDropDownHeight=300,Margin=new Thickness(0,4,8,4)},key);}
+        internal static WrapPanel Wrap(params UIElement[] elements)
+        {var panel=new WrapPanel();foreach(var e in elements)panel.Children.Add(e);return panel;}
+        internal static StackPanel Stack(params UIElement[] elements)
+        {var panel=new StackPanel();foreach(var e in elements)panel.Children.Add(e);return panel;}
+        internal static DockPanel Fill(UIElement body,UIElement top=null,UIElement bottom=null,UIElement left=null,UIElement right=null)
+        {
+            var d=new DockPanel();
+            Action<UIElement,Dock> add=(e,side)=>{if(e!=null){DockPanel.SetDock(e,side);d.Children.Add(e);}};
+            add(top,Dock.Top);add(bottom,Dock.Bottom);add(left,Dock.Left);add(right,Dock.Right);d.Children.Add(body);return d;
+        }
+        internal static Border Card(UIElement child,int pad=12)
+        {return new Border{Background=CopierTheme.Surface,BorderBrush=CopierTheme.Border,BorderThickness=new Thickness(1),
+            CornerRadius=new CornerRadius(6),Padding=new Thickness(pad),Child=child,Margin=new Thickness(0,4,6,4)};}
+        internal static ScrollViewer Scroll(UIElement body)
+        {return new ScrollViewer{Content=body,VerticalScrollBarVisibility=ScrollBarVisibility.Auto,HorizontalScrollBarVisibility=ScrollBarVisibility.Disabled};}
+        internal static DockPanel Field(string label,FrameworkElement control)
+        {
+            var title=Text(Lang.T(label),CopierTheme.TextSecondary);title.Width=202;
+            control.HorizontalAlignment=HorizontalAlignment.Left;return Fill(control,null,null,title);
+        }
+        internal static TextBlock Heading(string key)
+        {
+            var t=Text(Lang.T(key),CopierTheme.Gold,15);t.FontWeight=FontWeights.SemiBold;t.Margin=new Thickness(0,12,0,6);return t;
+        }
+        internal static ContextMenu Menu(Button owner)
+        {
+            var menu=new ContextMenu{PlacementTarget=owner,Placement=PlacementMode.Bottom,MaxHeight=440};
+            CopierTheme.Apply(menu);return menu;
+        }
+        internal static void Add(ContextMenu menu,string caption,Action action)
+        {
+            var item=new MenuItem{Header=caption,IsEnabled=action!=null,Foreground=action==null?CopierTheme.Gold:CopierTheme.TextPrimary};
+            if(action!=null)item.Click+=(s,e)=>action();menu.Items.Add(item);
+        }
+    }
+    // Each form owns its controls and reads into an isolated clone on every preview.
+    internal sealed class SettingsForm
+    {
+        static readonly Dictionary<string,string> Labels=new Dictionary<string,string>{
+            {"SizingMode","Sizing Mode"},{"Ratio","Ratio"},{"FixedQuantity","Fixed Qty"},{"RoundingMode","Rounding"},
+            {"MaxContracts","Max Contracts"},{"CapBehavior","Cap Behavior"},{"CopyAtm","Mirror TP/SL"},
+            {"AutoRefollow","Auto Re-follow"},{"Target","Daily Target"},{"Loss","Daily Loss"},
+            {"FlatOnLimit","Flat on Limit"},{"Group","Group"},{"Alias","Alias"},{"Floor","Equity Floor"},
+            {"TrailDistance","Local Trailing DD · distance"},{"Consistency","Consistency (%)"},
+            {"BestDay","Best Day"},{"TotalProfit","Total Profit"}};
+        static readonly Dictionary<string,string[]> Options=new Dictionary<string,string[]>{
+            {"SizingMode",new[]{"Ratio","Fixed"}},{"RoundingMode",new[]{"Floor","Nearest","Ceiling"}},{"CapBehavior",new[]{"Clamp","Skip"}}};
+        internal static readonly string[] CopyFields={"SizingMode","Ratio","FixedQuantity","RoundingMode","MaxContracts","CapBehavior","CopyAtm","AutoRefollow"};
+        internal static readonly string[] BulkFields=CopyFields.Concat(new[]{"Target","Loss","FlatOnLimit","Group"}).ToArray();
+        internal static readonly string[] RiskFields={"Target","Loss","FlatOnLimit","Floor","TrailDistance","Consistency","BestDay","TotalProfit"};
+        internal readonly Dictionary<string,Control> Inputs=new Dictionary<string,Control>();
+        internal readonly Dictionary<string,CheckBox> Gates=new Dictionary<string,CheckBox>();
+        internal readonly TextBlock Preview=Text("",CopierTheme.Gold,15);
+        internal readonly StackPanel Body=new StackPanel();
+        internal Action Changed;
+        readonly bool bulk;
+        readonly RiskSettings basis;
+        internal SettingsForm(RiskSettings initial,string[] fields,bool batch=false)
+        {
+            basis=initial.Clone();bulk=batch;
+            foreach(string key in fields)
+            {
+                string label=Labels[key];var field=typeof(RiskSettings).GetField(key);
+                Control input;
+                if(Options.ContainsKey(key))
+                {
+                    var c=Combo(label,Options[key].Select(x=>Lang.T(x)),190);
+                    c.SelectionChanged+=(s,e)=>Update();input=c;
+                }
+                else if(field.FieldType==typeof(bool))
+                {
+                    var c=Check("On");c.Click+=(s,e)=>Update();input=c;
+                }
+                else
+                {
+                    var box=Input(label,"",190);box.TextChanged+=(s,e)=>Update();input=box;
+                }
+                Inputs[key]=input;
+                if(bulk||new[]{"Target","Loss","Floor","TrailDistance","Consistency"}.Contains(key))
+                {
+                    var gate=Check(label);gate.Width=242;
+                    gate.Click+=(s,e)=>Update();Gates[key]=gate;
+                    Body.Children.Add(Wrap(gate,input));
+                }
+                else Body.Children.Add(Field(label,input));
+            }
+            Load(initial);Update();
+        }
+        bool loading;
+        internal void Load(RiskSettings value)
+        {
+            loading=true;
+            foreach(var pair in Inputs)
+            {
+                string key=pair.Key;var field=typeof(RiskSettings).GetField(key);
+                object raw=field.GetValue(value);
+                if(Options.ContainsKey(key))((ComboBox)pair.Value).SelectedIndex=Array.IndexOf(Options[key],(string)raw);
+                else if(pair.Value is CheckBox)((CheckBox)pair.Value).IsChecked=(bool)raw;
+                else ((TextBox)pair.Value).Text=SettingsStore.FieldText(raw);
+                if(!bulk&&Gates.ContainsKey(key))Gates[key].IsChecked=key=="TrailDistance"?value.LocalTrail:(double)raw>0;
+            }
+            loading=false;Update();
+        }
+        internal string[] CheckedFields {get{return Gates.Where(x=>x.Value.IsChecked==true).Select(x=>x.Key).ToArray();}}
+        internal RiskSettings Read()
+        {
+            var value=basis.Clone();
+            foreach(var pair in Inputs)
+            {
+                string key=pair.Key;var field=typeof(RiskSettings).GetField(key);
+                if(Gates.ContainsKey(key)&&Gates[key].IsChecked!=true)
+                {
+                    if(!bulk){if(key=="TrailDistance")value.LocalTrail=false;else field.SetValue(value,0d);}
+                    continue;
+                }
+                if(Options.ContainsKey(key))field.SetValue(value,Options[key][((ComboBox)pair.Value).SelectedIndex]);
+                else if(pair.Value is CheckBox)field.SetValue(value,((CheckBox)pair.Value).IsChecked==true);
+                else
+                {
+                    var raw=((TextBox)pair.Value).Text.Trim();
+                    object number=SettingsStore.FieldValue(raw,field.FieldType);
+                    if(!bulk&&Gates.ContainsKey(key)&&(double)number<=0)throw new FormatException();
+                    field.SetValue(value,number);
+                }
+                if(key=="TrailDistance")value.LocalTrail=true;
+            }
+            if(!value.Valid()||value.LocalTrail&&value.TrailDistance<=0)throw new FormatException();
+            return value;
+        }
+        internal bool TryRead(out RiskSettings value)
+        {
+            try{value=Read();return true;}
+            catch(FormatException){}catch(OverflowException){}
+            value=null;return false;
+        }
+        internal void Update()
+        {
+            if(loading)return;
+            foreach(var gate in Gates)Inputs[gate.Key].IsEnabled=gate.Value.IsChecked==true;
+            RiskSettings value;
+            bool ok=TryRead(out value);
+            Preview.Foreground=ok?CopierTheme.Gold:CopierTheme.Crimson;
+            Preview.Text=ok?Lang.F("Leader 1 / 2 / 5 → Follower {0}",string.Join(" / ",new[]{1,2,5}.Select(n=>SizingPolicy.PlanEntry(n,value).Quantity))):
+                Lang.T("Check quantities and limits. Use a decimal point.");
+            if(Changed!=null)Changed();
+        }
+    }
+
+    internal class CopierDialog : Window
+    {
+        protected readonly Button CancelButton;
+        protected CopierDialog(string key,double height)
+        {
+            Title=Lang.T(key);Identify(this,key);Background=CopierTheme.Canvas;Foreground=CopierTheme.TextPrimary;
+            Width=Math.Min(730,SystemParameters.WorkArea.Width);Height=Math.Min(height,SystemParameters.WorkArea.Height);
+            MinWidth=Math.Min(540,Width);MinHeight=Math.Min(360,Height);
+            WindowStartupLocation=WindowStartupLocation.CenterOwner;ShowInTaskbar=false;
+            CopierTheme.Apply(this);
+            CancelButton=Button("Cancel",()=>Close());CancelButton.IsCancel=true;
+        }
+        protected void Layout(UIElement body,params UIElement[] actions)
+        {
+            var bar=Wrap(actions);bar.HorizontalAlignment=HorizontalAlignment.Right;
+            var pane=Fill(body,null,bar);pane.Margin=new Thickness(18);Content=pane;
+        }
+        protected void Accept(){DialogResult=true;}
+        protected static TabItem Page(string label,UIElement content)
+        {return new TabItem{Header=Lang.T(label),Content=Scroll(Card(content))};}
+    }
+    internal sealed class ConfirmationDialog : CopierDialog
+    {
+        internal readonly CheckBox IncludeLeader;
+        internal ConfirmationDialog(string text,string leader=null,bool danger=false,bool notice=false):base("Confirm",440)
+        {
+            var body=Stack(Heading("KINFX / Trade Copier"),Text(text));
+            IncludeLeader=Check("Include leader");IncludeLeader.Content=Lang.T("Include leader")+" · "+leader;
+            if(leader!=null)body.Children.Add(IncludeLeader);
+            if(notice)Layout(Scroll(body),Button("Close",()=>Close()));
+            else Layout(Scroll(body),CancelButton,Button(danger?"Flatten":"Confirm",Accept,!danger,danger));
+        }
+    }
+    internal sealed class AccountEditorDialog : CopierDialog
+    {
+        internal readonly SettingsForm Copy,Risk,General;
+        internal readonly TabControl Tabs=new TabControl();
+        internal RiskSettings Result;
+        internal string StateAction;
+        internal AccountEditorDialog(AccountRow row):base("Edit Account",700)
+        {
+            General=new SettingsForm(row.Settings,new[]{"Alias","Group"});
+            Copy=new SettingsForm(row.Settings,SettingsForm.CopyFields);
+            Risk=new SettingsForm(row.Settings,SettingsForm.RiskFields);
+            Tabs.Items.Add(Page("General",Stack(Heading("Account"),Text(row.Name),Text(row.CurrencyCode),General.Body)));
+            Tabs.Items.Add(Page("Copy",Stack(Copy.Body,Text(Lang.T("Market exits still follow when Mirror TP/SL is off."),CopierTheme.TextSecondary))));
+            Tabs.Items.Add(Page("Risk",Stack(Text(Lang.T("Amounts use the account currency. Consistency is advisory.")),Risk.Body)));
+            var reset=Button("Reset Baseline",()=>{StateAction="reset";Accept();});
+            var unlock=Button("Unlock",()=>{StateAction="unlock";Accept();});unlock.IsEnabled=row.Latch.Locked&&!row.FlattenPending;
+            Tabs.Items.Add(Page("State",Stack(Heading("Runtime State"),Text(row.RuntimeSummary),Wrap(reset,unlock))));
+            var error=Text("",CopierTheme.Crimson);
+            var save=Button("Save Changes",()=>{
+                RiskSettings general,copy,risk;
+                if(!General.TryRead(out general)||!Copy.TryRead(out copy)||!Risk.TryRead(out risk))
+                {error.Text=Lang.T("Check quantities and limits. Use a decimal point.");return;}
+                Result=copy.ApplyTo(risk);Result.Alias=general.Alias;Result.Group=general.Group;Accept();
+            },true);
+            Layout(Fill(Tabs,null,Stack(Copy.Preview,error)),CancelButton,save);
+        }
+    }
+    internal sealed class BulkApplyDialog : CopierDialog
+    {
+        internal readonly SettingsForm Form;
+        internal readonly TextBlock Summary=Text("");
+        internal readonly Button Apply;
+        internal RiskSettings[] Results;
+        internal BulkApplyDialog(AccountRow[] rows,AccountRow leader):base("Bulk Apply",760)
+        {
+            Form=new SettingsForm(new RiskSettings(),SettingsForm.BulkFields,true);
+            var copy=Button("Copy from Leader",()=>Form.Load(leader.Settings));copy.IsEnabled=leader!=null;
+            Apply=Button("Apply Changes",()=>{Results=Build(rows);Accept();},true);
+            Form.Changed=()=>{
+                RiskSettings value;
+                Apply.IsEnabled=Form.CheckedFields.Length>0&&Form.TryRead(out value);
+                int count=0;
+                if(Apply.IsEnabled)
+                {
+                    var next=Build(rows);
+                    count=rows.Where((r,i)=>Form.CheckedFields.Any(k=>{
+                        var f=typeof(RiskSettings).GetField(k);return !object.Equals(f.GetValue(next[i]),f.GetValue(r.Settings));
+                    })).Count();
+                }
+                Summary.Text=Lang.F("{0} accounts will change · 0 identities or risk histories overwritten",count);
+                Apply.IsEnabled=Apply.IsEnabled&&count>0;
+            };
+            Form.Update();
+            Layout(Fill(Scroll(Card(Form.Body)),Stack(Text(string.Join(", ",rows.Select(r=>r.DisplayName))),copy),
+                Stack(Form.Preview,Summary)),CancelButton,Apply);
+        }
+        internal RiskSettings[] Build(AccountRow[] rows)
+        {
+            var source=Form.Read();var keys=Form.CheckedFields;
+            return rows.Select(r=>BulkEdit.Patch(r.Settings,source,keys)).ToArray();
+        }
+    }
+    internal sealed class ReconciliationDialog : CopierDialog
+    {
+        internal bool Verified;
+        internal ReconciliationDialog(ReconciliationItem item):base("Reconcile",620)
+        {
+            var body=Stack(Heading("Lock / Reconciliation"));
+            Action<string,object> add=(key,value)=>body.Children.Add(Field(key,Text(Convert.ToString(value,CultureInfo.InvariantCulture))));
+            add("Request ID",item.RequestId);add("Account",item.AccountKey);add("Instrument",item.InstrumentKey);
+            add("Connection",Lang.T(item.Connected?"Connected":"Disconnected"));
+            add("Provider Position",item.Position);add("Copier Owned Qty",item.Owned);add("Working Orders",item.WorkingOrders);
+            add("In-Flight Provider Calls",item.ProviderCalls);add("Pending Callbacks",item.PendingCallbacks);
+            add("State",Lang.T(item.State.ToString()));add("Reason",Lang.Show(item.Reason));
+            body.Children.Add(Text(Lang.T("Check the provider first. Abandoning a request does not cancel orders or flatten positions."),CopierTheme.Amber));
+            var confirm=Button("Confirm Verified Flat",()=>{Verified=true;Accept();},true);
+            var abandon=Button("Abandon Flatten",()=>{Verified=false;Accept();},false,true);
+            abandon.IsEnabled=item.ProviderCalls==0&&item.PendingCallbacks==0;
+            confirm.IsEnabled=abandon.IsEnabled&&item.Connected&&item.Position==0&&item.WorkingOrders==0;
+            CancelButton.Content=Lang.T("Close");Layout(Scroll(Card(body)),CancelButton,abandon,confirm);
+        }
+    }
+    public sealed class DashboardView : Grid
+    {
+        internal static readonly Brush Bad=CopierTheme.Crimson,Warn=CopierTheme.Amber,Good=CopierTheme.Emerald,
+            Off=CopierTheme.Neutral,Muted=CopierTheme.TextMuted,Ink=CopierTheme.TextPrimary,Gold=CopierTheme.Gold;
+        internal readonly ObservableCollection<AccountRow> Rows=new ObservableCollection<AccountRow>();
+        readonly ListCollectionView monitor,accounts;
+        internal readonly DataGrid AccountGrid=Table(), LogGrid=Table();
+        internal readonly ListBox AccountList=new ListBox{SelectionMode=SelectionMode.Extended,DisplayMemberPath="DisplayName",Width=218,Height=460};
+        internal readonly TabControl Sections=new TabControl();
+        internal readonly ComboBox LeaderBox=Combo("Leader",new string[0],178),LanguageBox=Combo("Language",Lang.Names,148);
+        internal readonly TextBox InstrumentBox=Input("Instrument","",112),Search=Input("Search","",142),AccountSearch=Input("Search accounts","",202);
+        internal readonly CheckBox DryRunBox=Check("Dry Run"),DayDry=Check("Dry Run");
+        internal readonly TextBlock Feedback=Text("",Warn,12);
+        internal readonly TextBlock StatusText=Text(""),DryPill=Text(Lang.T("Dry Run"),Gold),Footer=Text("",Muted,14,true);
+        internal readonly TextBlock ActiveValue=Text("",Gold,23,true),PausedValue=Text("",Warn,23,true),
+            LotsValue=Text("",Ink,23,true),PnlValue=Text("",Ink,23,true),Selection=Text("",Muted);
+        internal readonly Button StartButton,PauseButton,StopButton,RefreshButton,IssuesButton,FlatSelected,FlatFollowers,RefollowButton,Picker,UseFront,ColumnsButton;
+        readonly Border drawer;
+        readonly StackPanel issueList=new StackPanel();
+        readonly List<Button> editButtons=new List<Button>();
+        internal SessionSnapshot Session=new SessionSnapshot();
+        internal bool StartPending;
+        internal AccountRow[] OfflineLocks=new AccountRow[0];
+        internal Action<string> Command;
+        internal Action<AccountRow,bool> PauseRow,FollowRow;
+        internal Action<AccountRow> RowSettings,FlatRow,UnlockRow;
+        internal Action<ReconciliationItem> Reconcile;
+        internal Action<AccountRow[],bool> EditRows;
+        internal Func<string,bool> LanguageChanging;
+        internal Action InstrumentPicked,ExportLog,ClearQueue;
+        internal Func<string[]> RecentRoots;
+        internal Action<HashSet<string>> ColumnsChanged;
+        internal Action<string,bool> AskChanged;
+        internal Action<NotifyPrefs.Settings> NotifyTest;
+        internal bool ShowCurrency=true;
+        readonly bool demo;
+        static DataGrid Table()
+        {
+            return new DataGrid{AutoGenerateColumns=false,IsReadOnly=true,CanUserAddRows=false,CanUserDeleteRows=false,
+                CanUserReorderColumns=false,CanUserResizeColumns=false,CanUserSortColumns=false,CanUserResizeRows=false,
+                HeadersVisibility=DataGridHeadersVisibility.Column,SelectionMode=DataGridSelectionMode.Extended,
+                SelectionUnit=DataGridSelectionUnit.FullRow,GridLinesVisibility=DataGridGridLinesVisibility.Horizontal,
+                HorizontalGridLinesBrush=CopierTheme.Border,Background=CopierTheme.Surface,RowBackground=CopierTheme.Surface,
+                RowHeight=38,ColumnHeaderHeight=34,BorderThickness=new Thickness(),EnableColumnVirtualization=false};
+        }
+        void Send(string c){if(demo)return;if(Command!=null)Command(c);}
+        Button ActionButton(string key,string cmd,bool primary=false,bool danger=false)
+        {return Button(key,()=>Send(cmd),primary,danger);}
+        Button EditButton(string key,Action action)
+        {var b=Button(key,()=>{if(!demo&&!Session.Attached)action();});editButtons.Add(b);return b;}
+        static Border Pill(TextBlock t)
+        {return new Border{Child=t,Background=CopierTheme.SurfaceRaised,CornerRadius=new CornerRadius(13),
+            Padding=new Thickness(12,1,12,1),VerticalAlignment=VerticalAlignment.Center,Margin=new Thickness(6,0,6,0)};}
+        internal DashboardView(bool demoMode)
+        {
+            demo=demoMode;Background=CopierTheme.Canvas;CopierTheme.Apply(this);
+            monitor=new ListCollectionView(Rows);accounts=new ListCollectionView(Rows);
+            Rows.CollectionChanged+=(s,e)=>{
+                issueKey=null;
+                if(e.NewItems!=null)foreach(AccountRow row in e.NewItems)
+                {
+                    row.ShowCurrency=ShowCurrency;
+                    row.FollowRequested+=(r,on)=>{if(!demo&&FollowRow!=null)FollowRow(r,on);UpdateCards();};
+                }
+            };
+            LanguageBox.SelectedIndex=Array.IndexOf(Lang.Codes,Lang.Current);
+            LanguageBox.SelectionChanged+=(s,e)=>{
+                int i=LanguageBox.SelectedIndex;
+                if(i>=0&&Lang.Codes[i]!=Lang.Current&&(LanguageChanging==null||!LanguageChanging(Lang.Codes[i])))
+                    LanguageBox.SelectedIndex=Array.IndexOf(Lang.Codes,Lang.Current);
+            };
+            var brand=Text("KINFX",Gold,19);brand.FontWeight=FontWeights.Bold;
+            var title=Text("  /  Trade Copier   ",Ink,16);
+            var status=Pill(StatusText);var dry=Pill(DryPill);
+            IssuesButton=Button("Issues",ToggleIssues);
+            var header=Fill(Wrap(brand,title,status,dry),null,null,null,Wrap(IssuesButton,LanguageBox));
+            StartButton=ActionButton("▶ Start Copying","start",true);
+            PauseButton=Button("⏸ Pause Entries",()=>Send(Session.CanResume?"resume":"pause"));
+            StopButton=ActionButton("■ Stop","stop");RefreshButton=ActionButton("↻ Refresh","refresh");
+            Picker=Button("Pick ▾",Pick);UseFront=Button("Use",()=>Choose((string)UseFront.Tag));
+            InstrumentBox.Text=ContractRoll.Front("MES",InstrumentCatalog.Now())??"MES";
+            InstrumentBox.TextChanged+=(s,e)=>RollHint();
+            DayDry.SetBinding(ToggleButton.IsCheckedProperty,new Binding("IsChecked"){Source=DryRunBox,Mode=BindingMode.TwoWay});
+            DryRunBox.Checked+=(s,e)=>UpdateCards();DryRunBox.Unchecked+=(s,e)=>UpdateCards();
+            var controls=Wrap(StartButton,PauseButton,StopButton,RefreshButton);
+            controls.VerticalAlignment=VerticalAlignment.Center;
+            var strip=Fill(Wrap(Wrap(Text(Lang.T("Leader")+"  ",Muted),LeaderBox),
+                Wrap(Text(Lang.T("Instrument")+"  ",Muted),InstrumentBox,Picker,UseFront),DryRunBox),null,null,null,controls);
+            ColumnsButton=Button("Columns ▾",OpenColumns);
+            FlatSelected=ActionButton("Flatten Selected","flattenSelected",false,true);
+            FlatFollowers=ActionButton("Flatten Followers","flattenManaged",false,true);
+            RefollowButton=ActionButton("Re-follow Closed","refollow");
+            Sections.Items.Add(new TabItem{Header=Lang.T("Monitor"),Content=MonitorPage()});
+            Sections.Items.Add(new TabItem{Header=Lang.T("Settings"),Content=SettingsPage()});
+            Sections.Items.Add(new TabItem{Header=Lang.T("Logs"),Content=LogsPage()});
+            var body=Fill(Sections,Stack(header,Card(strip,6)),Stack(Feedback,Fill(Selection,null,null,null,Footer)));
+            body.Margin=new Thickness(14,6,8,6);Children.Add(body);
+            drawer=Card(Fill(Scroll(issueList),Fill(Heading("Issues & Reconciliation"),null,null,null,Button("Close",ToggleIssues)),
+                ActionButton("Unlock All Eligible","unlockAll")),14);
+            drawer.Width=408;drawer.HorizontalAlignment=HorizontalAlignment.Right;
+            drawer.Margin=new Thickness(0,54,12,12);drawer.Visibility=Visibility.Collapsed;Children.Add(drawer);
+            PreviewKeyDown+=(s,e)=>{
+                if(e.Key==System.Windows.Input.Key.F&&(System.Windows.Input.Keyboard.Modifiers&System.Windows.Input.ModifierKeys.Control)!=0)
+                {Sections.SelectedIndex=0;Search.Focus();Search.SelectAll();e.Handled=true;}
+                if(e.Key==System.Windows.Input.Key.Escape)
+                {
+                    if(drawer.Visibility==Visibility.Visible)ToggleIssues();
+                    else if(Sections.SelectedIndex==0)Search.Clear();
+                    else if(Sections.SelectedIndex==2)LogSearch.Clear();
+                    else AccountSearch.Clear();
+                    e.Handled=true;
+                }
+            };
+            ShowNotify(NotifyPrefs.Defaults());RollHint();UpdateCards();
+        }
+        public DashboardView():this(false){}
+        void Pick()
+        {
+            var menu=Menu(Picker);
+            foreach(var entry in InstrumentCatalog.Build(RecentRoots==null?null:RecentRoots()))
+            {
+                if(entry.Header)Add(menu,Lang.T(entry.Description),null);
+                else Add(menu,entry.Front+"    "+Lang.T(entry.Description),()=>Choose(entry.Front));
+            }
+            menu.IsOpen=true;
+        }
+        void Choose(string text)
+        {if(Session.Attached||string.IsNullOrEmpty(text))return;InstrumentBox.Text=text;if(InstrumentPicked!=null)InstrumentPicked();}
+        void RollHint()
+        {
+            var root=InstrumentBox.Text.Trim().ToUpperInvariant().Split(' ')[0];
+            string contract=ContractRoll.Front(root,InstrumentCatalog.Now());
+            UseFront.Tag=contract;UseFront.Content=Lang.F("Use {0}",contract);
+            UseFront.Visibility=contract!=null&&contract!=InstrumentBox.Text.Trim()?Visibility.Visible:Visibility.Collapsed;
+        }
+        readonly ComboBox filter=Combo("Status",new[]{"All","Active","Paused","Locked","Target"}.Select(k=>Lang.T(k)),121);
+        readonly CheckBox group=Check("Group by Firm");
+        static bool Matches(string value,string search)
+        {return (value??"").IndexOf(search.Trim(),StringComparison.CurrentCultureIgnoreCase)>=0;}
+        static bool MatchRow(AccountRow r,string search){return Matches(r.Name+" "+r.DisplayName+" "+r.Group,search);}
+        bool FilterRow(object item)
+        {
+            var r=(AccountRow)item;if(!MatchRow(r,Search.Text))return false;
+            switch(filter.SelectedIndex)
+            {
+                case 1:return r.StateLabel=="Copying";
+                case 2:return r.Paused||r.SessionPaused&&r.Enabled;
+                case 3:return r.Latch.Locked;
+                case 4:return r.Latch.Reason=="Target hit"||r.Target>0&&r.Pnl>=r.Target;
+                default:return true;
+            }
+        }
+        internal bool IsVisibleRow(AccountRow row){return monitor.Contains(row);}
+        internal AccountRow[] Highlighted(){return AccountGrid.SelectedItems.Cast<AccountRow>().Where(IsVisibleRow).ToArray();}
+        internal AccountRow[] SelectedAccounts(){return AccountList.SelectedItems.Cast<AccountRow>().Where(r=>accounts.Contains(r)).ToArray();}
+        internal void RefreshAccountViews()
+        {
+            var selected=SelectedAccounts();var highlighted=Highlighted();
+            monitor.Refresh();accounts.Refresh();
+            foreach(var r in selected)if(accounts.Contains(r)&&!AccountList.SelectedItems.Contains(r))AccountList.SelectedItems.Add(r);
+            foreach(var r in highlighted)if(monitor.Contains(r)&&!AccountGrid.SelectedItems.Contains(r))AccountGrid.SelectedItems.Add(r);
+            issueKey=null;
+        }
+        internal void ResortLeaderFirst()
+        {
+            using(monitor.DeferRefresh())
+            {
+                monitor.SortDescriptions.Clear();
+                monitor.SortDescriptions.Add(new SortDescription("LeaderRank",ListSortDirection.Ascending));
+                monitor.SortDescriptions.Add(new SortDescription("Name",ListSortDirection.Ascending));
+            }
+        }
+        void TickAll(bool value)
+        {
+            if(demo)return;
+            foreach(var r in monitor.Cast<AccountRow>().Where(r=>r.CanTick).ToArray())r.Enabled=value;
+            UpdateCards();
+        }
+        UIElement MonitorPage()
+        {
+            var cards=new UniformGrid{Columns=4};
+            Action<string,TextBlock> metric=(key,number)=>{
+                var content=Stack(Text(Lang.T(key),CopierTheme.TextSecondary),number);
+                if(number==PausedValue)
+                {
+                    var b=Button(key,ToggleIssues);b.Content=content;b.Background=CopierTheme.Surface;
+                    b.HorizontalContentAlignment=HorizontalAlignment.Left;b.Padding=new Thickness(11,6,11,6);cards.Children.Add(b);
+                }
+                else cards.Children.Add(Card(content,8));
+            };
+            metric("Active / Selected",ActiveValue);metric("Paused / Locked",PausedValue);
+            metric("Unprotected Lots",LotsValue);metric("Follower P/L",PnlValue);
+            monitor.Filter=FilterRow;ResortLeaderFirst();AccountGrid.ItemsSource=monitor;
+            AccountGrid.SelectionChanged+=(s,e)=>Summary();
+            Search.TextChanged+=(s,e)=>monitor.Refresh();filter.SelectionChanged+=(s,e)=>monitor.Refresh();
+            group.Click+=(s,e)=>{
+                monitor.GroupDescriptions.Clear();
+                if(group.IsChecked==true)monitor.GroupDescriptions.Add(new PropertyGroupDescription("Firm"));
+            };
+            var groupHeader=CopierTheme.Node<TextBlock>();groupHeader.SetBinding(TextBlock.TextProperty,new Binding("Name"));
+            groupHeader.SetValue(TextBlock.ForegroundProperty,Gold);groupHeader.SetValue(FrameworkElement.MarginProperty,new Thickness(8,6,8,6));
+            AccountGrid.GroupStyle.Add(new GroupStyle{HeaderTemplate=new DataTemplate{VisualTree=groupHeader}});
+            BuildColumns();
+            var bar=Wrap(Text(Lang.T("Search")+"  ",Muted),Search,filter,Button("Tick All",()=>TickAll(true)),
+                Button("Untick All",()=>TickAll(false)),group,ColumnsButton);
+            var tools=Wrap(EditButton("Edit",()=>EditSelection(Highlighted(),false)),EditButton("Bulk Apply",()=>EditSelection(Highlighted(),true)),RefollowButton);
+            var danger=Wrap(FlatSelected,FlatFollowers);danger.Margin=new Thickness(14,0,0,0);
+            var bottom=Fill(tools,null,null,null,danger);
+            return Fill(AccountGrid,Stack(cards,bar),bottom);
+        }
+        void EditSelection(AccountRow[] rows,bool bulk)
+        {if(EditRows!=null)EditRows(rows,bulk);}
+        void Summary()
+        {
+            Selection.Text=Lang.F("{0} highlighted · {1} ticked",AccountGrid.SelectedItems.Count,Rows.Count(r=>r.Enabled&&r.Role!="Leader"));
+        }
+        static FrameworkElementFactory LabelCell(string path,bool number=false,string brush=null,string tip=null)
+        {
+            var cell=CopierTheme.Node<TextBlock>();cell.SetBinding(TextBlock.TextProperty,new Binding(path));
+            cell.SetValue(FrameworkElement.VerticalAlignmentProperty,VerticalAlignment.Center);
+            cell.SetValue(TextBlock.TextTrimmingProperty,TextTrimming.CharacterEllipsis);
+            if(number){cell.SetValue(TextBlock.FontFamilyProperty,CopierTheme.Mono);cell.SetValue(TextBlock.FontSizeProperty,14d);}
+            if(brush!=null)cell.SetBinding(TextBlock.ForegroundProperty,new Binding(brush));
+            cell.SetBinding(FrameworkElement.ToolTipProperty,new Binding(tip??path));return cell;
+        }
+        static DataGridTemplateColumn Column(DataGrid grid,string title,double width,FrameworkElementFactory node)
+        {
+            var c=new DataGridTemplateColumn{Header=Lang.T(title),CellTemplate=new DataTemplate{VisualTree=node},
+                Width=width==0?new DataGridLength(1,DataGridLengthUnitType.Star):new DataGridLength(width),MinWidth=width==0?118:width};
+            grid.Columns.Add(c);return c;
+        }
+        FrameworkElementFactory Toggle(string path,string key,string enabled)
+        {
+            var c=CopierTheme.Node<CheckBox>();
+            c.SetValue(FrameworkElement.HorizontalAlignmentProperty,HorizontalAlignment.Center);
+            c.SetValue(FrameworkElement.VerticalAlignmentProperty,VerticalAlignment.Center);
+            c.SetValue(Control.PaddingProperty,new Thickness(0));
+            c.SetValue(FrameworkElement.ToolTipProperty,Lang.T(key));
+            c.SetValue(System.Windows.Automation.AutomationProperties.NameProperty,Lang.T(key));
+            c.SetBinding(ToggleButton.IsCheckedProperty,new Binding(path){Mode=BindingMode.TwoWay,UpdateSourceTrigger=UpdateSourceTrigger.PropertyChanged});
+            c.SetBinding(UIElement.IsEnabledProperty,new Binding(enabled));return c;
+        }
+        readonly Dictionary<string,DataGridColumn> extra=new Dictionary<string,DataGridColumn>();
+        void BuildColumns()
+        {
+            Column(AccountGrid,"On",48,Toggle("Enabled","Follow","CanTick"));
+            Column(AccountGrid,"Account",0,LabelCell("DisplayName",false,null,"Name"));
+            var stack=CopierTheme.Node<StackPanel>();stack.SetValue(StackPanel.OrientationProperty,Orientation.Horizontal);
+            var dot=CopierTheme.Node<TextBlock>(stack);dot.SetValue(TextBlock.TextProperty,"● ");
+            dot.SetBinding(TextBlock.ForegroundProperty,new Binding("ConnLight"));dot.SetBinding(FrameworkElement.ToolTipProperty,new Binding("ConnectionShown"));
+            dot.SetValue(FrameworkElement.VerticalAlignmentProperty,VerticalAlignment.Center);
+            var badge=CopierTheme.Node<Border>(stack);badge.SetValue(Border.BackgroundProperty,CopierTheme.Hover);
+            badge.SetValue(Border.CornerRadiusProperty,new CornerRadius(9));badge.SetValue(Border.PaddingProperty,new Thickness(6,2,6,2));
+            badge.SetValue(FrameworkElement.VerticalAlignmentProperty,VerticalAlignment.Center);
+            badge.AppendChild(LabelCell("StateText",false,"StateInk","StateDetail"));
+            Column(AccountGrid,"State",126,stack);
+            Column(AccountGrid,"Qty",58,LabelCell("SignedQty",true));
+            Column(AccountGrid,"Size",133,LabelCell("SizeText",true));
+            Column(AccountGrid,"P/L",112,LabelCell("PnlText",true,"PnlInk"));
+            Column(AccountGrid,"TP/SL",78,Toggle("CopyAtm","Mirror TP/SL","CanEdit"));
+            var actions=CopierTheme.Node<StackPanel>();actions.SetValue(StackPanel.OrientationProperty,Orientation.Horizontal);
+            Action<string,string,Action<AccountRow>> add=(key,enabled,action)=>{
+                var b=CopierTheme.Node<Button>(actions);
+                if(key=="Pause")b.SetBinding(ContentControl.ContentProperty,new Binding("PauseLabel"));
+                else b.SetValue(ContentControl.ContentProperty,Lang.T(key));
+                b.SetValue(FrameworkElement.MinHeightProperty,32d);b.SetValue(Control.PaddingProperty,new Thickness(6,1,6,1));
+                b.SetValue(FrameworkElement.MarginProperty,new Thickness(0,2,4,2));
+                if(key=="Flat")b.SetValue(Control.ForegroundProperty,Bad);
+                b.SetBinding(UIElement.IsEnabledProperty,new Binding(enabled));
+                b.AddHandler(ButtonBase.ClickEvent,new RoutedEventHandler((s,e)=>{if(!demo)action((AccountRow)((Button)s).DataContext);}));
+            };
+            add("Pause","CanPause",r=>{if(PauseRow!=null)PauseRow(r,!r.Paused);});
+            add("Flat","CanFlat",r=>{if(FlatRow!=null)FlatRow(r);});
+            add("Edit","CanEdit",r=>{if(RowSettings!=null)RowSettings(r);});
+            Column(AccountGrid,"Actions",210,actions);
+            Action<string,string,double> opt=(key,path,width)=>extra[key]=Column(AccountGrid,key,width,LabelCell(path));
+            opt("Full Acct","Name",205);opt("Group","Group",134);opt("Ratio","RatioText",84);opt("Fixed Qty","FixedQty",108);
+            opt("Max","MaxText",84);opt("Cap","CapText",98);opt("Tgt","TargetText",94);opt("DLL","LossText",120);
+            extra["Flat@Lim"]=Column(AccountGrid,"Flat@Lim",118,Toggle("FlatOnLimit","Flat on Limit","CanEdit"));
+            extra["Re-follow"]=Column(AccountGrid,"Re-follow",124,Toggle("AutoRefollow","Auto Re-follow","CanEdit"));
+            extra["Drift"]=Column(AccountGrid,"Drift",112,LabelCell("ConsistencyBadgeShown",true,"ConsistencyInk","ConsistencyTip"));
+            extra["Bal"]=Column(AccountGrid,"Bal",137,LabelCell("BalanceText",true,null,"BalanceDetail"));
+            opt("Conn","ConnectionShown",146);opt("Preset","Preset",226);ApplyColumns(new HashSet<string>());
+        }
+        internal void ApplyColumns(HashSet<string> visible)
+        {foreach(var p in extra)p.Value.Visibility=visible.Contains(p.Key)?Visibility.Visible:Visibility.Collapsed;}
+        void SaveColumns()
+        {
+            if(ColumnsChanged!=null)ColumnsChanged(new HashSet<string>(extra.Where(p=>p.Value.Visibility==Visibility.Visible).Select(p=>p.Key)));
+        }
+        void OpenColumns()
+        {
+            var menu=Menu(ColumnsButton);
+            foreach(var p in extra)Add(menu,(p.Value.Visibility==Visibility.Visible?"✓  ":"    ")+Lang.T(p.Key),()=>{
+                p.Value.Visibility=p.Value.Visibility==Visibility.Visible?Visibility.Collapsed:Visibility.Visible;SaveColumns();
+            });
+            menu.IsOpen=true;
+        }
+        internal readonly ListBox Categories=new ListBox{Width=196,Margin=new Thickness(0,6,8,0)};
+        readonly ContentControl categoryBody=new ContentControl{HorizontalContentAlignment=HorizontalAlignment.Stretch,VerticalContentAlignment=VerticalAlignment.Top};
+        readonly TextBlock details=Text(""),presetNotes=Text(""),presetChanges=Text("",Gold),presetScope=Text("",Muted);
+        internal readonly SettingsForm DefaultsForm=new SettingsForm(new RiskSettings(),SettingsForm.CopyFields);
+        internal readonly ComboBox FirmBox=Combo("Firm",PresetCatalog.All.Select(p=>p.Firm).Distinct(),250),
+            PlanBox=Combo("Plan",new string[0],270),SizeBox=Combo("Size",new string[0]),Boundary=Combo("Boundary Action",new[]{Lang.T("Pause new entries"),Lang.T("Notify only")},230);
+        internal readonly TextBox ZoneBox=Input("Windows Timezone ID","Central Standard Time",270),HourBox=Input("Reset Hour (0–23)","17",80),
+            DriftBox=Input("Drift warning ticks","1",80),EmailBox=Input("To","",272),CooldownBox=Input("Cooldown seconds","600",110);
+        internal readonly CheckBox OptionalLoss=Check("Apply optional soft DLL"),Sound=Check("Play sound alerts"),
+            Email=Check("Enable Email Alerts"),CurrencyBox=Check("Show currency symbol",true);
+        internal readonly TextBlock FolderNote=Text("",Muted),NotifyStatus=Text(""),SaveStatus=Text("",Gold);
+        internal readonly StackPanel EmailPanel=new StackPanel();
+        readonly Dictionary<string,CheckBox> events=new Dictionary<string,CheckBox>(),asks=new Dictionary<string,CheckBox>();
+        internal CheckBox AskBox(string kind){return asks[kind];}
+        static string PlanName(Preset preset){return preset.Plan=="Combine 標準"?Lang.T("Combine Standard"):preset.Plan;}
+        internal Preset SelectedPreset
+        {get{return PresetCatalog.All.FirstOrDefault(p=>p.Firm==(string)FirmBox.SelectedItem&&PlanName(p)==(string)PlanBox.SelectedItem&&p.Size==(string)SizeBox.SelectedItem);}}
+        void PresetPreview()
+        {
+            var preset=SelectedPreset;if(preset==null)return;
+            string loss=preset.RawLoss.Replace("無",Lang.T("Off")).Replace("可選",Lang.T("Optional")).Replace("Pause",Lang.T("Pause"));
+            var selected=SelectedAccounts();
+            presetScope.Text=Lang.F("Selected accounts ({0})",selected.Length)+"  "+string.Join(", ",selected.Select(r=>r.DisplayName));
+            presetNotes.Text=Lang.F("Data {0} · Verify current firm rules. The evaluation target is not a daily target.",
+                preset.Firm=="Take Profit Trader"?"2026-08-31":"2026-10-02")+"\n"+
+                Lang.F("Target {0} · Drawdown {1} · DLL {2} · Mini cap {3}",preset.RawTarget,preset.RawDrawdown,loss,preset.RawContracts);
+            presetChanges.Text=string.Join("\n",selected.Select(r=>{
+                var next=preset.Apply(r.Settings,InstrumentBox.Text.Trim().Split(' ')[0].ToUpperInvariant(),OptionalLoss.IsChecked==true);
+                return r.DisplayName+" · "+Lang.F("Max {0} → {1} · DLL {2} → {3} · Distance {4} · Consistency {5}% · Local trail off",
+                    r.MaxContracts,next.MaxContracts,r.Loss,next.Loss,next.TrailDistance,next.Consistency);
+            }));
+        }
+        void Details()
+        {
+            var rows=SelectedAccounts();
+            if(rows.Length==0)details.Text=Lang.T("Select accounts first.");
+            else if(rows.Length>1)details.Text=Lang.F("Selected accounts ({0})",rows.Length)+"\n"+string.Join(", ",rows.Select(r=>r.DisplayName));
+            else
+            {
+                var r=rows[0];
+                details.Text=r.Name+" · "+r.CurrencyCode+"\n\n"+Lang.T("Copy Settings")+"\n"+r.SizeText+" · "+r.CapText+
+                    " · "+Lang.T("Mirror TP/SL")+" "+Lang.T(r.CopyAtm?"On":"Off")+"\n"+Lang.T("Auto Re-follow")+" "+Lang.T(r.AutoRefollow?"On":"Off")+
+                    "\n\n"+Lang.T("Risk Limits")+"\n"+Lang.T("Daily Target")+" "+r.TargetText+" · "+Lang.T("Daily Loss")+" "+r.LossText+
+                    "\n"+Lang.T("Equity Floor")+" "+r.Settings.Floor+" · "+r.ConsistencyAdvice+"\n\n"+Lang.T("Runtime State")+"\n"+r.RuntimeSummary;
+            }
+            PresetPreview();
+        }
+        UIElement SettingsPage()
+        {
+            accounts.Filter=o=>MatchRow((AccountRow)o,AccountSearch.Text);
+            AccountSearch.TextChanged+=(s,e)=>accounts.Refresh();
+            AccountList.ItemsSource=accounts;AccountList.SelectionChanged+=(s,e)=>Details();
+            var left=Stack(Text(Lang.T("Search accounts"),Muted),AccountSearch,AccountList);left.Margin=new Thickness(0,0,14,0);
+            var actions=Wrap(EditButton("Edit Account",()=>EditSelection(SelectedAccounts(),false)),
+                EditButton("Bulk Apply...",()=>EditSelection(SelectedAccounts(),true)),Button("Apply Preset",()=>Categories.SelectedIndex=2),
+                EditButton("Reset Baseline",()=>Send("resetOne")),Button("Reconcile / Unlock",()=>{
+                    var rows=SelectedAccounts();
+                    if(demo||rows.Length!=1){ToggleIssues();return;}
+                    var item=Session.Reconciliation.FirstOrDefault(i=>i.AccountKey==rows[0].Name);
+                    if(item!=null&&Reconcile!=null)Reconcile(item);
+                    else if(rows[0].Latch.Locked&&UnlockRow!=null)UnlockRow(rows[0]);
+                    else ToggleIssues();
+                }));
+            var accountPage=Fill(Stack(Heading("Selected Account"),details,actions),null,null,left);
+            var defaultsPage=Stack(Heading("Copy Defaults"),DefaultsForm.Body,DefaultsForm.Preview,
+                Text(Lang.T("Market exits still follow when Mirror TP/SL is off."),Muted),
+                Wrap(EditButton("Save Defaults",()=>Send("defaults")),EditButton("Apply Defaults to Selected Followers",()=>Send("applyDefaults"))));
+            Action setSizes=()=>{
+                SizeBox.ItemsSource=PresetCatalog.All.Where(p=>p.Firm==(string)FirmBox.SelectedItem&&PlanName(p)==(string)PlanBox.SelectedItem).Select(p=>p.Size);
+                SizeBox.SelectedIndex=0;PresetPreview();
+            };
+            Action setPlans=()=>{
+                PlanBox.ItemsSource=PresetCatalog.All.Where(p=>p.Firm==(string)FirmBox.SelectedItem).Select(PlanName).Distinct();
+                PlanBox.SelectedIndex=0;setSizes();
+            };
+            FirmBox.SelectionChanged+=(s,e)=>setPlans();PlanBox.SelectionChanged+=(s,e)=>setSizes();
+            SizeBox.SelectionChanged+=(s,e)=>PresetPreview();OptionalLoss.Click+=(s,e)=>PresetPreview();
+            InstrumentBox.TextChanged+=(s,e)=>PresetPreview();setPlans();
+            var presets=Stack(Heading("Risk & Presets"),presetScope,Field("Firm",FirmBox),Field("Plan",PlanBox),Field("Size",SizeBox),
+                presetNotes,OptionalLoss,presetChanges,Wrap(EditButton("Apply to Selected Accounts",()=>Send("preset")),ActionButton("Save All Settings","save")));
+            var day=Stack(Heading("Session & Trading Day"),DayDry);
+            var labels=new[]{"Confirm before Start","Confirm before Resume","Confirm before Flat (row)","Confirm before Flatten Scope"};
+            for(int i=0;i<ConfirmPrefs.Kinds.Length;i++)
+            {
+                string k=ConfirmPrefs.Kinds[i];var cb=Check(labels[i],true);asks[k]=cb;day.Children.Add(cb);
+                cb.Click+=(s,e)=>{if(!demo&&AskChanged!=null)AskChanged(k,cb.IsChecked==true);};
+            }
+            day.Children.Add(Heading("Trading-day boundary"));day.Children.Add(Field("Windows Timezone ID",ZoneBox));
+            day.Children.Add(Field("Reset Hour (0–23)",HourBox));day.Children.Add(Field("Boundary Action",Boundary));
+            day.Children.Add(Wrap(EditButton("Save Day Settings",()=>Send("day")),EditButton("Reset Baselines (when flat)",()=>Send("resetAll"))));
+            EmailPanel.Children.Add(Field("To",EmailBox));
+            var kinds=Wrap();
+            foreach(string k in NotifyPrefs.Kinds){var cb=Check(NotifyPrefs.Label(k));events[k]=cb;kinds.Children.Add(cb);}
+            EmailPanel.Children.Add(kinds);EmailPanel.Children.Add(Field("Cooldown seconds",CooldownBox));
+            EmailPanel.Children.Add(Text(Lang.T("Set up the default email service in NinjaTrader → Tools → Options → General → Share services."),Muted));
+            EmailPanel.Children.Add(Wrap(Button("Send Test",()=>{if(!demo&&NotifyTest!=null)NotifyTest(ReadNotify());})));
+            Email.Checked+=(s,e)=>EmailPanel.Visibility=Visibility.Visible;
+            Email.Unchecked+=(s,e)=>EmailPanel.Visibility=Visibility.Collapsed;
+            var alerts=Stack(Heading("Alerts & Display"),Sound,Email,EmailPanel,NotifyStatus,Heading("Display"),
+                Field("Drift warning ticks",DriftBox),CurrencyBox,Wrap(ActionButton("Save","alerts",true),
+                Button("Reset Columns to Default",()=>{ApplyColumns(new HashSet<string>());SaveColumns();})),Heading("Settings folder"),FolderNote);
+            var pages=new UIElement[]{accountPage,defaultsPage,presets,day,alerts}.Select(page=>Card(page,16)).ToArray();
+            foreach(string name in new[]{"Accounts","Copy Defaults","Risk & Presets","Session & Trading Day","Alerts & Display"})
+            {
+                var label=Text(Lang.T(name));label.MaxWidth=169;Categories.Items.Add(Identify(label,name));
+            }
+            var pane=Scroll(categoryBody);
+            Categories.SelectionChanged+=(s,e)=>{
+                if(Categories.SelectedIndex<0)return;
+                categoryBody.Content=pages[Categories.SelectedIndex];pane.ScrollToTop();Details();
+            };
+            Categories.SelectedIndex=0;
+            return Fill(Fill(pane,null,SaveStatus),null,null,Categories);
+        }
+        internal void ShowNotify(NotifyPrefs.Settings prefs)
+        {
+            Email.IsChecked=prefs.EmailEnabled;Sound.IsChecked=prefs.SoundEnabled;EmailBox.Text=prefs.To;
+            EmailPanel.Visibility=prefs.EmailEnabled?Visibility.Visible:Visibility.Collapsed;
+            CooldownBox.Text=prefs.CooldownSeconds.ToString(CultureInfo.InvariantCulture);
+            foreach(var pair in events)pair.Value.IsChecked=prefs.On.Contains(pair.Key);
+        }
+        internal NotifyPrefs.Settings ReadNotify()
+        {
+            int seconds;
+            if(!int.TryParse(CooldownBox.Text,NumberStyles.None,CultureInfo.InvariantCulture,out seconds)||seconds>86400)return null;
+            var value=new NotifyPrefs.Settings{To=EmailBox.Text.Trim(),SoundEnabled=Sound.IsChecked==true,EmailEnabled=Email.IsChecked==true,CooldownSeconds=seconds};
+            foreach(var p in events)if(p.Value.IsChecked==true)value.On.Add(p.Key);
+            return value;
+        }
+        internal bool ValidDay()
+        {
+            int h;if(!int.TryParse(HourBox.Text.Trim(),NumberStyles.Integer,CultureInfo.InvariantCulture,out h)||h<0||h>23)return false;
+            try{TimeZoneInfo.FindSystemTimeZoneById(ZoneBox.Text.Trim());return true;}catch{return false;}
+        }
         internal bool TryCommitSettings()
         {
-            var inputs=Inputs(AccountGrid).Concat(Inputs(RiskGrid)).ToArray();
-            foreach(var input in inputs){var binding=input.GetBindingExpression(TextBox.TextProperty);if(binding!=null)binding.UpdateSource();}
-            return !inputs.Any(Validation.GetHasError)&&!Rows.Any(r=>r.HasDraftError)&&AccountGrid.CommitEdit(DataGridEditingUnit.Cell,true)&&AccountGrid.CommitEdit(DataGridEditingUnit.Row,true)&&RiskGrid.CommitEdit(DataGridEditingUnit.Cell,true)&&RiskGrid.CommitEdit(DataGridEditingUnit.Row,true)&&Rows.All(r=>r.Settings.Valid());
+            RiskSettings defaults;int ticks;var prefs=ReadNotify();
+            return Rows.All(r=>!r.HasDraftError&&r.Settings.Valid())&&DefaultsForm.TryRead(out defaults)&&ValidDay()&&
+                DisplayPrefs.TryParseTicks(DriftBox.Text,out ticks)&&prefs!=null&&(!prefs.EmailEnabled||prefs.Enabled);
         }
-        // Bulk settings: Tgt / DLL / ATM only, highlighted follower rows only. Returns null on success or a refusal reason.
-        // Validates first and mutates nothing on refusal. Never touches Ratio, the follow tick, the latch or any engine path.
-        public string BulkApply(string field,string text)
+        internal void SetAvgWarnTicks(int value){DriftBox.Text=value.ToString(CultureInfo.InvariantCulture);}
+
+        internal readonly TextBox LogBox=Input("Plain text","",double.NaN),LogSearch=Input("Search log","",141);
+        internal readonly ComboBox LevelBox=Combo("Level",new[]{"All"}.Concat(LogClassifier.Levels).Select(x=>Lang.T(x)),100),
+            LogAccount=Combo("Account",new[]{Lang.T("All")},136);
+        internal readonly CheckBox Plain=Check("Plain text"),AutoScroll=Check("Auto-scroll",true);
+        readonly ObservableCollection<LogLine> history=new ObservableCollection<LogLine>();
+        ListCollectionView logView;
+        internal IEnumerable<LogLine> FilteredLog {get{return logView.Cast<LogLine>();}}
+        internal static string PrintLine(LogLine l)
+        {return l.Time.ToString("HH:mm:ss",CultureInfo.InvariantCulture)+"  "+l.LevelText+"  "+l.MessageText;}
+        UIElement LogsPage()
         {
-            if(!editable)return "Locked while attached or on review hold";
-            var targets=SelectedRows().Where(r=>r.CanFollow).ToArray();
-            if(targets.Length==0)return "Highlight at least one follower account first";
-            double amount=0;bool atm=false;int max=0;string t0=(text??"").Trim();
-            if(field=="Ratio"){if(!(t0.Length>0&&double.TryParse(t0,NumberStyles.AllowDecimalPoint,CultureInfo.InvariantCulture,out amount)&&RiskPolicy.Finite(amount)&&amount>0))return "Ratio must be a plain positive number like 1 or 0.5: no commas, signs or text";}
-            else if(field=="Max"){if(!(t0.Length>0&&int.TryParse(t0,NumberStyles.None,CultureInfo.InvariantCulture,out max)&&max>=1))return "Max must be a whole number >= 1";}
-            else if(field=="Tgt"||field=="DLL"){if(!BulkEdit.TryParseAmount(text,out amount))return "Enter a plain amount like 1000 (0 = off); no commas, signs or text";}
-            else if(field=="ATM"||field=="LimitFlat"){if(text=="on")atm=true;else if(text=="off")atm=false;else return "ATM value must be on or off";}
-            else if(field=="Diverge"){if(!DivergenceChoice.IsValid(text))return "On divergence must be Notify or FlattenOnce";}
-            else return "Unknown bulk field";
-            foreach(var r in targets)
+            LogBox.IsReadOnly=true;LogBox.TextWrapping=TextWrapping.Wrap;LogBox.VerticalScrollBarVisibility=ScrollBarVisibility.Auto;
+            LogBox.FontFamily=CopierTheme.Mono;LogBox.VerticalContentAlignment=VerticalAlignment.Top;LogBox.Visibility=Visibility.Collapsed;
+            LogGrid.ItemsSource=logView=new ListCollectionView(history);
+            logView.Filter=o=>{
+                var l=(LogLine)o;
+                return (LevelBox.SelectedIndex<=0||l.Level==LogClassifier.Levels[LevelBox.SelectedIndex-1])&&
+                    (LogAccount.SelectedIndex<=0||l.Account==(string)LogAccount.SelectedItem)&&Matches(l.Text+" "+l.MessageText+" "+l.Account,LogSearch.Text);
+            };
+            var time=LabelCell("Time",true);time.SetBinding(TextBlock.TextProperty,new Binding("Time"){StringFormat="HH:mm:ss"});
+            Column(LogGrid,"Time",92,time);Column(LogGrid,"Level",100,LabelCell("LevelText"));Column(LogGrid,"Account",155,LabelCell("Account"));
+            Column(LogGrid,"Category",122,LabelCell("CategoryText"));Column(LogGrid,"Message",0,LabelCell("MessageText"));
+            var style=new Style(typeof(DataGridRow),(Style)Resources[typeof(DataGridRow)]);
+            foreach(var level in LogClassifier.Levels)
             {
-                if(field=="Ratio")r.Ratio=amount;else if(field=="Max")r.MaxContracts=max;else if(field=="Tgt")r.Target=amount;else if(field=="DLL")r.Loss=amount;else if(field=="Diverge")r.OnDivergence=text;else if(field=="LimitFlat")r.FlatOnLimit=atm;else r.CopyAtm=atm;
-                r.Changed();
+                var trigger=new DataTrigger{Binding=new Binding("Level"),Value=level};
+                trigger.Setters.Add(new Setter(Control.ForegroundProperty,level=="Error"||level=="Lock"?Bad:level=="Warn"?Warn:level=="Order"?Good:Ink));
+                style.Triggers.Add(trigger);
             }
-            UpdateCards();return null;
+            LogGrid.RowStyle=style;
+            LevelBox.SelectionChanged+=(s,e)=>RefreshLog();LogAccount.SelectionChanged+=(s,e)=>RefreshLog();LogSearch.TextChanged+=(s,e)=>RefreshLog();
+            Plain.Click+=(s,e)=>RefreshLog();AutoScroll.Click+=(s,e)=>RefreshLog();
+            var toolbar=Wrap(LevelBox,LogAccount,Text(Lang.T("Search")+"  ",Muted),LogSearch,AutoScroll,Plain,
+                Button("Copy Selected",()=>{
+                    var text=Plain.IsChecked==true?LogBox.SelectedText:string.Join(Environment.NewLine,LogGrid.SelectedItems.Cast<LogLine>().Select(PrintLine));
+                    if(text.Length>0)try{Clipboard.SetText(text);}catch(System.Runtime.InteropServices.ExternalException){LogBox.SelectAll();}
+                }),Button("Export (Masked)",()=>{if(!demo&&ExportLog!=null)ExportLog();}),
+                Button("Clear Log",()=>{history.Clear();if(ClearQueue!=null)ClearQueue();RefreshLog();}));
+            var body=new Grid();body.Children.Add(LogGrid);body.Children.Add(LogBox);
+            return Fill(body,toolbar);
         }
-        // One-shot copy of the leader row's Tgt / DLL / ATM onto highlighted followers (or every visible follower when none are
-        // highlighted). Not a live link: later edits on either side do not propagate. Ratio, ticks and all other fields stay put.
-        public string BulkFromLeader()
+        internal void RefreshLog()
         {
-            if(!editable)return "Locked while attached or on review hold";
-            var leader=Rows.FirstOrDefault(r=>r.Role=="Leader");
-            if(leader==null)return "No leader row to copy from";
-            var picked=SelectedRows().Where(r=>r.CanFollow).ToArray();
-            var targets=picked.Length>0?picked:view.Cast<AccountRow>().Where(r=>r.CanFollow).ToArray();
-            if(targets.Length==0)return "No follower accounts to update";
-            double tgt=leader.Target,dll=leader.Loss;bool atm=leader.CopyAtm;
-            if(!RiskPolicy.Finite(tgt)||!RiskPolicy.Finite(dll)||tgt<0||dll<0)return "Leader Tgt / DLL are not valid amounts";
-            string div=leader.OnDivergence;bool lf=leader.FlatOnLimit;foreach(var r in targets){r.Target=tgt;r.Loss=dll;r.CopyAtm=atm;r.OnDivergence=div;r.FlatOnLimit=lf;r.Changed();}
-            UpdateCards();return null;
+            logView.Refresh();bool plain=Plain.IsChecked==true;
+            LogGrid.Visibility=plain?Visibility.Collapsed:Visibility.Visible;LogBox.Visibility=plain?Visibility.Visible:Visibility.Collapsed;
+            if(plain)LogBox.Text=string.Join(Environment.NewLine,FilteredLog.Select(PrintLine));
+            if(AutoScroll.IsChecked==true&&logView.Count>0)
+            {
+                if(plain)LogBox.ScrollToEnd();else LogGrid.ScrollIntoView(logView.GetItemAt(logView.Count-1));
+            }
         }
-        public void ClearLog(){LogBox.Text="";logRows.Clear();LogUnseen=0;UpdateLogTabHeader();}
-        public bool BulkBarPresent{get{return bulkBar!=null&&RiskGrid.Parent!=null;}}
-        internal Action<string> BulkNotice;
-        void BulkLeaderClick(){var reason=BulkFromLeader();var n=BulkNotice;if(n!=null)n(reason==null?"Copied leader Tgt / DLL / ATM to followers (one-time); Ratio and ticks unchanged. Edit any row to fine-tune.":"From Leader refused: "+reason);}
-        void BulkClick(string field,string text){var reason=BulkApply(field,text);var n=BulkNotice;if(n!=null)n(reason==null?"Bulk "+field+" applied to highlighted followers; follow ticks unchanged.":"Bulk "+field+" refused: "+reason);}
-        public void SetSelectedPause(bool paused){foreach(var r in SelectedRows().Where(r=>r.CanFollow)){if(!demo&&PauseRow!=null)PauseRow(r,paused);else{r.Paused=paused;r.Changed();}}UpdateCards();}
-        public AccountRow[] SelectedRows(){return (Sections.SelectedIndex==1?RiskGrid:AccountGrid).SelectedItems.Cast<AccountRow>().ToArray();}
-        public void UpdateCards(){if(summary==null)return;int ticked=Rows.Count(r=>r.Enabled&&r.Role!="Leader");FollowCountText.Text=Lang.F("→  {0} followers  ",ticked);var ccy=Rows.Select(r=>r.Currency).Where(s=>!string.IsNullOrEmpty(s)).Distinct().ToArray();summary.Text=Lang.F("{0} TICKED  /  {1} ACCTS     ·     P/L  {2}",ticked,Rows.Count,ccy.Length<=1?MonitorSummary.Money(Rows.Sum(r=>RiskPolicy.Finite(r.Pnl)?r.Pnl:0),ccy.FirstOrDefault()):Lang.T("Mixed CCY"));selection.Text=Lang.F("{0} sel / {1} rows",SelectedRows().Length,VisibleCount);if(adviceLine!=null)adviceLine.Text=AdviceText;if(lockedLine!=null)lockedLine.Text=LockedText;UpdateHeaderState();UpdateMonitor();}
-        internal bool TrySetSessionState(bool attached,string status,int callbackSession,int currentSession,bool currentAttached){if(callbackSession!=currentSession||attached!=currentAttached)return false;SetSessionState(attached,status);return true;}
-        // Last session state shown (true = attached to a copy session). Read by the header badge (WP1).
-        internal bool SessionAttached{get;private set;}
-        internal void SetSessionState(bool attached,string status){SessionAttached=attached;if(!attached)foreach(var row in Rows)row.InvalidateSessionActivity();SessionText.Text=DashboardSafety.CanExecute("start")?Lang.Show(status):(attached?Lang.T("REVIEW HOLD · unexpected attachment"):Lang.T("Disarmed"));SessionText.ToolTip=Lang.Show(status);Editable(!attached);UpdateCards();}
-        internal void Editable(bool canEdit){editable=canEdit;LeaderBox.IsEnabled=canEdit;InstrumentBox.IsEnabled=canEdit;ShowLive.IsEnabled=canEdit&&!demo;AccountGrid.IsReadOnly=!canEdit;RiskGrid.IsReadOnly=!canEdit;foreach(var b in editButtons)b.IsEnabled=canEdit;
-#if KINFX_SIM_TEST
-            if(DryRunBox!=null)DryRunBox.IsEnabled=canEdit;
-#endif
-            StartButton.IsEnabled=canEdit&&!demo&&DashboardSafety.CanExecute("start");EditableHeader(canEdit);EditableMonitor(canEdit);EditableSettings(canEdit);EditableLogs(canEdit);}
+        internal void AddLog(LogLine line)
+        {
+            history.Add(line);if(history.Count>2000)history.RemoveAt(0);
+            if(!string.IsNullOrEmpty(line.Account)&&!LogAccount.Items.Contains(line.Account))
+            {
+                var keep=LogAccount.SelectedItem;
+                LogAccount.ItemsSource=LogAccount.Items.Cast<string>().Concat(new[]{line.Account}).ToArray();LogAccount.SelectedItem=keep;
+            }
+            if(Plain.IsChecked==true)RefreshLog();
+            else if(AutoScroll.IsChecked==true&&logView.Contains(line))LogGrid.ScrollIntoView(line);
+        }
+        internal void RebuildLog(IEnumerable<LogLine> lines)
+        {history.Clear();foreach(var line in lines)AddLog(line);RefreshLog();}
+        internal bool IssuesOpen {get{return drawer.Visibility==Visibility.Visible;}}
+        internal void ToggleIssues()
+        {drawer.Visibility=IssuesOpen?Visibility.Collapsed:Visibility.Visible;UpdateCards();}
+        string issueKey;
+        void UpdateIssues()
+        {
+            var cards=new List<Tuple<AccountRow,ReconciliationItem,string>>();
+            foreach(var item in Session.Reconciliation)
+                cards.Add(Tuple.Create(Rows.FirstOrDefault(r=>r.Name==item.AccountKey),item,
+                    Lang.T(item.State.ToString())+" · "+Lang.Show(item.Reason)+"\n"+Lang.T("Provider Position")+" "+item.Position+
+                    " · "+Lang.T("Working Orders")+" "+item.WorkingOrders+" · "+Lang.T("Pending Callbacks")+" "+item.PendingCallbacks));
+            foreach(var r in Rows.Concat(OfflineLocks))
+            {
+                var f=Session.Followers.FirstOrDefault(t=>t.Name==r.Name);
+                var messages=new List<string>();
+                if(r.Latch.Locked)messages.Add(Lang.T("Locked")+" · "+r.ConnectionShown+" · "+Lang.Show(r.Latch.Reason));
+                else if(f!=null&&!string.IsNullOrEmpty(f.Reason))messages.Add(Lang.Show(f.Reason));
+                if(f!=null&&f.Unprotected>0)messages.Add(Lang.T("Unprotected Lots")+" "+f.Unprotected);
+                if(r.Paused||r.SessionPaused&&r.Enabled)messages.Add(Lang.T("Paused"));
+                if(r.Advice.Length>0)messages.Add(r.Advice);
+                if(messages.Count>0)cards.Add(Tuple.Create(r,(ReconciliationItem)null,string.Join("\n",messages)+"\n"+Lang.T("Qty")+" "+r.SignedQty));
+            }
+            IssuesButton.Content=Lang.F("Issues ({0})",cards.Count);
+            IssuesButton.Foreground=cards.Count==0?Muted:Session.State==SessionState.Error||Session.Locked>0?Bad:Warn;
+            if(!IssuesOpen)return;
+            var key=string.Join("|",cards.Select(x=>(x.Item2==null?x.Item1.Name:x.Item2.RequestId)+x.Item3))+InstrumentBox.Text+Session.Attached;
+            if(key==issueKey)return;issueKey=key;issueList.Children.Clear();
+            if(cards.Count==0)issueList.Children.Add(Text(Lang.T("No issues"),Good));
+            foreach(var card in cards)
+            {
+                var row=card.Item1;var item=card.Item2;var name=item==null?row.Name:item.AccountKey;
+                var tools=Wrap();
+                if(item!=null)tools.Children.Add(Button("Reconcile",()=>{if(!demo&&Reconcile!=null)Reconcile(item);},true));
+                if(row!=null&&row.Latch.Locked&&row.Connection!="Disconnected"&&item==null&&!row.FlattenPending)tools.Children.Add(Button("Unlock",()=>{if(!demo&&UnlockRow!=null)UnlockRow(row);}));
+                tools.Children.Add(Button("View Logs",()=>{
+                    Sections.SelectedIndex=2;LevelBox.SelectedIndex=0;LogAccount.SelectedIndex=0;LogSearch.Text=name;ToggleIssues();
+                }));
+                if(row!=null&&row.Connection!="Disconnected")tools.Children.Add(Button("Edit",()=>{if(!demo&&RowSettings!=null)RowSettings(row);}));
+                issueList.Children.Add(Card(Stack(Text(name+" · "+(item==null?InstrumentBox.Text:item.InstrumentKey),Gold),Text(card.Item3),tools)));
+            }
+        }
+        internal void UpdateCards()
+        {
+            var session=Session;bool attached=session.Attached;
+            StatusText.Text=Lang.T(session.State.ToString());
+            StatusText.Foreground=session.State==SessionState.Copying?Good:session.State==SessionState.Error?Bad:session.State==SessionState.Paused?Warn:Off;
+            ((Border)DryPill.Parent).Visibility=(attached?session.DryRun:DryRunBox.IsChecked==true)?Visibility.Visible:Visibility.Collapsed;
+            ActiveValue.Text=session.Active+" / "+session.Followers.Length;PausedValue.Text=session.Paused+" / "+session.Locked;
+            int lots=session.Followers.Sum(t=>t.Unprotected);
+            LotsValue.Text=lots.ToString();LotsValue.Foreground=lots>0?Bad:Ink;
+            string currency=MonitorSummary.SingleCurrency(session.Followers.Select(t=>t.Currency));
+            PnlValue.Text=currency==null&&session.Followers.Length>0?Lang.T("Mixed CCY"):MonitorSummary.Money(session.FollowerPnl,ShowCurrency?currency:"");
+            PnlValue.Foreground=session.FollowerPnl<0?Bad:session.FollowerPnl>0?Good:Ink;
+            Footer.Text=Lang.T("Follower P/L")+"   "+PnlValue.Text;
+            bool editable=!attached&&!StartPending;
+            StartButton.IsEnabled=!demo&&editable&&session.Reconciliation.Length==0;
+            LanguageBox.IsEnabled=LeaderBox.IsEnabled=InstrumentBox.IsEnabled=Picker.IsEnabled=UseFront.IsEnabled=RefreshButton.IsEnabled=editable;
+            DryRunBox.IsEnabled=DayDry.IsEnabled=!demo&&editable;
+            PauseButton.Content=Lang.T(session.CanResume?"▶ Resume":"⏸ Pause Entries");
+            StopButton.IsEnabled=FlatFollowers.IsEnabled=!demo&&attached;
+            PauseButton.IsEnabled=!demo&&attached&&(session.CanResume||session.State==SessionState.Copying);
+            FlatSelected.IsEnabled=!demo&&!StartPending;
+            if(StartPending&&!demo)StopButton.IsEnabled=true;
+            foreach(var b in editButtons)b.IsEnabled=!demo&&editable;
+            foreach(var r in Rows)
+            {
+                r.Editable=!demo&&editable;r.Managed=attached&&session.Followers.Any(t=>t.Name==r.Name);
+                r.SessionAttached=attached;r.SessionPaused=session.State==SessionState.Paused;r.SessionFault=session.State==SessionState.Error;r.Demo=demo||StartPending;
+                r.ShowCurrency=ShowCurrency;r.Changed();
+            }
+            int count=attached?Rows.Count(r=>r.Managed&&Refollow.Eligible(r.ExitClosed,r.Enabled||r.FollowPending,r.Latch.Locked,r.Paused,r.Connection=="Connected",r.Position)):0;
+            RefollowButton.Content=Lang.F("Re-follow Closed ({0})",count);RefollowButton.IsEnabled=!demo&&count>0;
+            if(filter.SelectedIndex>0&&Rows.Any(r=>monitor.Contains(r)!=FilterRow(r)))monitor.Refresh();
+            Summary();UpdateIssues();Details();
+        }
     }
     public class KINFXTradeCopier : AddOnBase
     {
         readonly Dictionary<Window,Tuple<NTMenuItem,NTMenuItem>> menus=new Dictionary<Window,Tuple<NTMenuItem,NTMenuItem>>();
-        protected override void OnStateChange() {if(State==State.SetDefaults){Name="KINFXTradeCopier";Description="KINFX multi-account simulation copier with local risk Dashboard";}else if(State==State.Active)Live=this;else if(State==State.Terminated&&ReferenceEquals(Live,this))Live=null;}
+        protected override void OnStateChange() {if(State==State.SetDefaults){Name="KINFXTradeCopier";Description="KINFX multi-account copier with local risk Dashboard";}else if(State==State.Active)Live=this;else if(State==State.Terminated&&ReferenceEquals(Live,this))Live=null;}
         // The active AddOn instance: email alerts go through its NinjaScript.SendMail (NinjaTrader's default email share service).
         internal static volatile KINFXTradeCopier Live;
         internal void Mail(string to,string subject,string body){SendMail(to,subject,body);}
@@ -4683,69 +5688,14 @@ stateChanged(attached,"GUARDED PAUSE — no new entries; existing lifecycle + ne
         public KINFXTradeCopierWindow()
         {
             Caption="KINFX Trade Copier";Width=1160;Height=840;MinWidth=960;MinHeight=560;
-            var tabs=new TabControl();TabControlManager.SetIsMovable(tabs,false);TabControlManager.SetCanAddTabs(tabs,false);TabControlManager.SetCanRemoveTabs(tabs,false);TabControlManager.SetFactory(tabs,new KINFXTradeCopierWindowFactory());Content=tabs;tabs.AddNTTabPage(new KINFXTradeCopierTab());
+            var tabs=new TabControl();CopierTheme.Apply(tabs);Background=CopierTheme.Canvas;TabControlManager.SetIsMovable(tabs,false);TabControlManager.SetCanAddTabs(tabs,false);TabControlManager.SetCanRemoveTabs(tabs,false);TabControlManager.SetFactory(tabs,new KINFXTradeCopierWindowFactory());Content=tabs;tabs.AddNTTabPage(new KINFXTradeCopierTab());
             Loaded+=(s,e)=>{if(WorkspaceOptions==null)WorkspaceOptions=new WorkspaceOptions("KINFX-"+Guid.NewGuid().ToString("N"),this);};
-            Closing+=(s,e)=>{foreach(var tab in tabs.Items.OfType<KINFXTradeCopierTab>())if(!tab.CanClose()){e.Cancel=true;MessageBox.Show(this,Lang.T("Close blocked: copier still manages positions / working orders. Guarded pause keeps exits managed. Flatten or resolve the selected instrument, then Stop when flat."),"KINFX safety",MessageBoxButton.OK,MessageBoxImage.Warning);break;}};
+            Closing+=(s,e)=>{foreach(var tab in tabs.Items.OfType<KINFXTradeCopierTab>())if(!tab.CanClose()){e.Cancel=true;new ConfirmationDialog(Lang.T("Close blocked: copier still manages positions / working orders. Guarded pause keeps exits managed. Flatten or resolve the selected instrument, then Stop when flat."),null,false,true){Owner=this}.ShowDialog();break;}};
         }
         public WorkspaceOptions WorkspaceOptions {get;set;}
         public void Restore(XDocument document,XElement element) {if(MainTabControl!=null)MainTabControl.RestoreFromXElement(element);}
         public void Save(XDocument document,XElement element) {if(MainTabControl!=null)MainTabControl.SaveToXElement(element);}
     }
-    public sealed class RiskSettingsDialog : Window
-    {
-        public RiskSettings Result {get;private set;}
-        internal ComboBox FirmChoice {get{return firm;}}
-        internal ComboBox PlanChoice {get{return plan;}}
-        internal ComboBox SizeChoice {get{return size;}}
-        internal RiskSettings CurrentDraft {get{return draft.Settings;}}
-        internal void LoadSelectedPreset() {var p=SelectedPreset();if(p==null)return;draft.Load(p.Apply(draft.Settings,root,optional.IsChecked==true));LoadFields();}
-        readonly Dictionary<string,TextBox> boxes=new Dictionary<string,TextBox>();
-        readonly CheckBox optional,trail;
-        readonly ComboBox firm,plan,size;
-        readonly TextBlock notes;
-        readonly RiskSettingsDraft draft;
-        readonly string root;
-        public RiskSettingsDialog(RiskSettings initial,string instrumentRoot,int accountCount)
-        {
-            draft=new RiskSettingsDraft(initial);root=instrumentRoot;
-            Title="Risk settings — "+accountCount+" account(s)";Width=670;Height=840;WindowStartupLocation=WindowStartupLocation.CenterOwner;Background=DashboardView.Canvas;Foreground=DashboardView.Ink;
-            var dock=new DockPanel {Margin=new Thickness(20)};Content=dock;
-            var buttons=new StackPanel {Orientation=Orientation.Horizontal,HorizontalAlignment=HorizontalAlignment.Right,Margin=new Thickness(0,12,0,0)};DockPanel.SetDock(buttons,Dock.Bottom);dock.Children.Add(buttons);
-            var apply=new Button {Content="Apply to "+accountCount+" account(s)",Padding=new Thickness(15,8,15,8),Margin=new Thickness(0,0,8,0)};buttons.Children.Add(apply);apply.Click+=(s,e)=>Apply();var cancel=new Button {Content=Lang.T("Cancel"),Padding=new Thickness(15,8,15,8)};buttons.Children.Add(cancel);cancel.Click+=(s,e)=>Close();
-            var panel=new StackPanel();dock.Children.Add(new ScrollViewer {Content=panel,VerticalScrollBarVisibility=ScrollBarVisibility.Auto});
-            panel.Children.Add(new TextBlock {Text=Lang.T("Local risk controls"),FontSize=25,Margin=new Thickness(0,0,0,5)});
-            panel.Children.Add(new TextBlock {Text=Lang.T("All values editable. Zero monetary limits = OFF. Values in account denomination. No compliance guarantee, no historical high inferred. Batch overwrites the shown settings on every selected account."),Foreground=DashboardView.Muted,TextWrapping=TextWrapping.Wrap,Margin=new Thickness(0,0,0,16)});
-            var presets=new WrapPanel();firm=PresetCombo(160);plan=PresetCombo(230);size=PresetCombo(95);presets.Children.Add(firm);presets.Children.Add(plan);presets.Children.Add(size);panel.Children.Add(presets);
-            firm.ItemsSource=new[]{"Custom"}.Concat(PresetCatalog.All.Select(p=>p.Firm).Distinct().OrderBy(s=>s));firm.SelectedIndex=0;
-            firm.SelectionChanged+=(s,e)=>{plan.ItemsSource=PresetCatalog.All.Where(p=>p.Firm==(string)firm.SelectedItem).Select(p=>p.Plan).Distinct().ToArray();plan.SelectedIndex=0;};
-            plan.SelectionChanged+=(s,e)=>{size.ItemsSource=PresetCatalog.All.Where(p=>p.Firm==(string)firm.SelectedItem&&p.Plan==(string)plan.SelectedItem).Select(p=>p.Size).ToArray();size.SelectedIndex=0;};
-            notes=new TextBlock {Text=Lang.T("Custom: confirm your absolute floor and maximum instrument quantity manually."),Foreground=DashboardView.Muted,TextWrapping=TextWrapping.Wrap,Margin=new Thickness(0,10,0,10)};panel.Children.Add(notes);
-            size.SelectionChanged+=(s,e)=>{var p=SelectedPreset();notes.Text=p==null?"Custom settings":p.Notes;};
-            optional=new CheckBox {Template=DashboardView.PlainCheckTemplate(),Content=Lang.T("Explicitly apply optional / soft DLL if source has an amount"),Foreground=DashboardView.Muted,Margin=new Thickness(0,6,0,8)};panel.Children.Add(optional);
-            var load=new Button {Content=Lang.T("Load selected template into editable fields"),Padding=new Thickness(10,6,10,6),HorizontalAlignment=HorizontalAlignment.Left};panel.Children.Add(load);load.Click+=(s,e)=>{var p=SelectedPreset();if(p==null)return;LoadSelectedPreset();if(!new[]{"MES","MNQ","M2K","MYM","ES","NQ","RTY","YM"}.Contains(root)||p.RawContracts=="—")MessageBox.Show(this,Lang.T("Source mini cap cannot be safely mapped. Set MaxContracts manually for your exact instrument / current scaling."),Lang.T("Manual quantity required"));};
-            foreach(string field in new[]{"Alias","Group","Ratio","Target","Loss","MaxContracts","Floor","Baseline","TrailDistance","HighWater","BestDay","TotalProfit","Consistency"})
-            {
-                var row=new Grid {Margin=new Thickness(0,7,0,0)};row.ColumnDefinitions.Add(new ColumnDefinition {Width=new GridLength(260)});row.ColumnDefinitions.Add(new ColumnDefinition());
-                string label=field=="Target"?"Daily target (local observed P&L)":field=="Loss"?"Daily loss (positive amount)":field=="Floor"?"Confirmed absolute equity floor":field=="Baseline"?"P&L telemetry baseline (editable)":field=="HighWater"?"User / observed local high water":field=="MaxContracts"?"Max exact-instrument contracts":field;
-                row.Children.Add(new TextBlock {Text=label,VerticalAlignment=VerticalAlignment.Center,Foreground=DashboardView.Muted});var b=new TextBox {Padding=new Thickness(7,4,7,4),Background=DashboardView.Panel,Foreground=DashboardView.Ink,BorderBrush=DashboardView.Line};Grid.SetColumn(b,1);row.Children.Add(b);boxes[field]=b;b.TextChanged+=(sender,args)=>{draft.Set(field,b.Text);b.BorderBrush=draft.IsInvalid(field)?DashboardView.Bad:DashboardView.Line;b.ToolTip=draft.IsInvalid(field)?Lang.T("Invalid value — retained until corrected; Apply is blocked."):null;};panel.Children.Add(row);
-            }
-            trail=new CheckBox {Template=DashboardView.PlainCheckTemplate(),Content=Lang.T("Enable LOCAL intraday high-water guard (not firm EOD calculation)"),Foreground=DashboardView.Muted,Margin=new Thickness(0,12,0,6),IsChecked=draft.Settings.LocalTrail};panel.Children.Add(trail);
-            panel.Children.Add(new TextBlock {Text=Lang.T("BestDay / TotalProfit are supplied history, used for consistency advisory only. To unlock a persisted latch use the separate confirmed reset while disarmed. Baseline is never automatically reset on restart."),Foreground=DashboardView.Muted,TextWrapping=TextWrapping.Wrap});LoadFields();
-        }
-        static ComboBox PresetCombo(double width) {return DashboardView.Combo(width);}
-        Preset SelectedPreset() {return PresetCatalog.All.FirstOrDefault(p=>p.Firm==(string)firm.SelectedItem&&p.Plan==(string)plan.SelectedItem&&p.Size==(string)size.SelectedItem);}
-        void LoadFields() {foreach(var item in boxes){item.Value.Text=draft.Text(item.Key);}if(trail!=null)trail.IsChecked=draft.Settings.LocalTrail;}
-        void Apply()
-        {
-            try
-            {
-                RiskSettings next=draft.Build(trail.IsChecked==true);
-                Result=next;DialogResult=true;
-            }
-            catch(Exception ex){MessageBox.Show(this,ex.Message,Lang.T("Invalid settings"),MessageBoxButton.OK,MessageBoxImage.Warning);}
-        }
-    }
-    // Reflect NT8 Position.AveragePrice and MasterInstrument.TickSize before any consistency read. Missing contract → Unavailable, never a zero.
     static class PlatformPositionContract
     {
         static bool probed,ready;
@@ -4810,9 +5760,7 @@ stateChanged(attached,"GUARDED PAUSE — no new entries; existing lifecycle + ne
         readonly Queue<LogLine> logs=new Queue<LogLine>();
         const int LogCap=2000;
         bool logFileErrorLogged=false;
-        // Plain-text form of the in-memory queue (translated when drawn, so history follows the picked language).
-        string LogText(){var sb=new System.Text.StringBuilder();foreach(var l in logs)sb.Append(l.Time.ToString("HH:mm:ss",CultureInfo.InvariantCulture)).Append("  ").Append(Lang.Show(l.Text)).AppendLine();return sb.ToString();}
-        internal void RedrawLog(){dashboard.RebuildLog(logs,LogText());}
+        internal void RedrawLog(){dashboard.RebuildLog(logs);}
         // Daily log lines are buffered and written once per timer tick (and on close), not one open/write/close per line on the UI thread.
         // Each line goes to the file of its own date, so a line logged at 23:59:59 and flushed after midnight stays in that day's file.
         readonly List<LogLine> dailyPending=new List<LogLine>();
@@ -4862,9 +5810,9 @@ stateChanged(attached,"GUARDED PAUSE — no new entries; existing lifecycle + ne
             {
                 string dir=Path.Combine(DirectoryPath,"logs");Directory.CreateDirectory(dir);
                 string file=Path.Combine(dir,"export-"+DateTime.Now.ToString("yyyyMMdd-HHmmss")+".txt");
-                var names=dashboard.Rows.Select(r=>r.Name).ToArray();
+                var names=dashboard.Rows.Select(r=>r.Name).Concat(saved.Keys).Concat(logs.Select(l=>l.Account)).Where(n=>!string.IsNullOrEmpty(n)).Distinct().ToArray();
                 var sb=new System.Text.StringBuilder();
-                foreach(var l in logs)sb.Append(l.Time.ToString("yyyy-MM-dd HH:mm:ss")).Append("  ").Append(l.Level).Append("  ").Append(LogExport.Mask(l.Text,names)).AppendLine();
+                foreach(var l in dashboard.FilteredLog)sb.Append(l.Time.ToString("yyyy-MM-dd HH:mm:ss")).Append("  ").Append(l.Level).Append("  ").Append(LogExport.Mask(l.Text,names)).AppendLine();
                 File.WriteAllText(file,sb.ToString(),new System.Text.UTF8Encoding(false));
                 Log("Log exported to "+Path.GetFileName(file)+" (account names masked).");
             }
@@ -4874,12 +5822,16 @@ stateChanged(attached,"GUARDED PAUSE — no new entries; existing lifecycle + ne
         string NotifyPath {get{return Path.Combine(DirectoryPath,"notify.txt");}}
         NotifyPrefs.Settings notify=NotifyPrefs.Defaults();readonly NotifyPrefs.Limiter notifyLimiter=new NotifyPrefs.Limiter();
         static NotifyPrefs.Settings LoadNotify(string path){try{if(File.Exists(path))return NotifyPrefs.Parse(File.ReadAllLines(path));}catch{}return NotifyPrefs.Defaults();}
-        void SaveNotify(NotifyPrefs.Settings s)
+        bool SaveNotify(NotifyPrefs.Settings s)
         {
-            if(s==null)return;
-            if(s.To.Length>0&&!NotifyPrefs.IsAddress(s.To)){SetNotifyStatus(Lang.T("Not saved: enter one plain email address like name@example.com"),true);return;}
-            try{Directory.CreateDirectory(DirectoryPath);SettingsStore.AtomicWriteLines(NotifyPath,NotifyPrefs.Serialize(s));notify=s;Log(s.Enabled?"Email alerts on: "+string.Join(", ",NotifyPrefs.Kinds.Where(k=>s.On.Contains(k))):"Email alerts off.");SetNotifyStatus(Lang.T(s.Enabled?"Saved. Alerts are on.":"Saved. Alerts are off."),false);}
-            catch(Exception ex){Log("Settings NOT saved: "+LogExport.Reason(ex));SetNotifyStatus(Lang.F("Settings NOT saved: {0}",LogExport.Reason(ex)),true);}
+            if(s==null||s.EmailEnabled&&!s.Enabled){SetNotifyStatus(Lang.T("Not saved: enter one plain email address like name@example.com"),true);return false;}
+            if(!NotifyPrefs.IsAddress(s.To))s.To="";
+            try
+            {
+                Directory.CreateDirectory(DirectoryPath);SettingsStore.AtomicWriteLines(NotifyPath,NotifyPrefs.Serialize(s));
+                notify=s;SetNotifyStatus(Lang.T(s.Enabled?"Saved. Alerts are on.":"Saved. Alerts are off."),false);return true;
+            }
+            catch(Exception ex){Report("Settings NOT saved: "+LogExport.Reason(ex),true);return false;}
         }
         void SetNotifyStatus(string text,bool bad){if(dashboard!=null&&dashboard.NotifyStatus!=null){dashboard.NotifyStatus.Text=text;dashboard.NotifyStatus.Foreground=bad?DashboardView.Bad:DashboardView.Muted;}}
         void TestNotify(NotifyPrefs.Settings s)
@@ -4891,6 +5843,11 @@ stateChanged(attached,"GUARDED PAUSE — no new entries; existing lifecycle + ne
         // (as Warn, so it never mails itself) and never affects copying.
         void NotifyFor(LogLine line)
         {
+            string kind=NotifyPrefs.KindOf(line);
+            if(notify.SoundEnabled&&(kind==NotifyPrefs.Lock||kind==NotifyPrefs.Error||kind==NotifyPrefs.Limit||kind==NotifyPrefs.Disconnect||line.Level=="Error"||line.Level=="Lock"))
+            {
+                try{System.Media.SystemSounds.Exclamation.Play();}catch{ /* Optional audio cannot interrupt the session. */ }
+            }
             var mail=NotifyPrefs.Decide(notify,notifyLimiter,line,dashboard.Rows.Select(r=>r.Name),DateTime.Now);
             if(mail!=null)SendNotifyMail(notify.To,mail.Subject,mail.Body,false);
         }
@@ -4917,64 +5874,103 @@ stateChanged(attached,"GUARDED PAUSE — no new entries; existing lifecycle + ne
         bool closing;
         string leaderName="";
         readonly HashSet<string> estimatedLogged=new HashSet<string>(StringComparer.Ordinal);
-        static bool ntVersionLogged;
         public KINFXTradeCopierTab()
         {
             TabName="Dashboard";Lang.Set(LoadLanguage(LanguagePath));askSkipped=LoadAsk(AskPath);dashboard=new DashboardView();Content=dashboard;
-            engine=new CopierEngine(Log,OnTelemetry,(attached,status)=>{int session=engine.SessionGeneration;Dispatch(()=>dashboard.TrySetSessionState(attached,status,session,engine.SessionGeneration,engine.Attached));},PersistLatch);
+            engine=new CopierEngine(Log,OnTelemetry,(attached,status)=>Dispatch(QueueSnapshot),PersistLatch);
+            engine.EventSink=e=>RecordLog(e.Message,e);
             avgWarnTicks=LoadAvgWarnTicks();dashboard.SetAvgWarnTicks(avgWarnTicks);
             WireDashboard();
-            LoadDefault();Refresh();syncNames=CurrentAccountNames();
+            LoadDefault();ShowSettings();Refresh();syncNames=CurrentAccountNames();
             timer=new DispatcherTimer(TimeSpan.FromSeconds(1),DispatcherPriority.Background,(s,e)=>{Tick();FlushDailyFile();},Dispatcher);timer.Start();
         }
-        // Everything that attaches this tab to a DashboardView. Repeated for a rebuilt view after a language change.
+        bool modal;
+        bool Show(CopierDialog dialog)
+        {
+            if(modal)return false;
+            modal=true;
+            try{dialog.Owner=Window.GetWindow(this);return dialog.ShowDialog()==true;}
+            finally{modal=false;}
+        }
         void WireDashboard()
         {
-            dashboard.LanguageChanging=ChangeLanguage;dashboard.Command=Command;dashboard.BulkNotice=Log;dashboard.PauseRow=Pause;dashboard.RowSettings=r=>Edit(new[]{r});dashboard.FollowRow=Follow;dashboard.FlatRow=FlatOne;ShowAsk();dashboard.AskChanged=SetAsk;
-            notify=LoadNotify(NotifyPath);dashboard.ShowNotify(notify);dashboard.NotifySave=SaveNotify;dashboard.NotifyTest=TestNotify;
+            dashboard.LanguageChanging=ChangeLanguage;dashboard.Command=Command;
+            dashboard.PauseRow=Pause;dashboard.RowSettings=r=>Safe(()=>Edit(new[]{r},false));
+            dashboard.FollowRow=Follow;dashboard.FlatRow=r=>Safe(()=>FlatOne(r));
+            dashboard.UnlockRow=r=>Safe(()=>RequestUnlock(r));dashboard.Reconcile=item=>Safe(()=>Review(item));
+            dashboard.EditRows=(rows,batch)=>Safe(()=>Edit(rows,batch));
+            ShowAsk();dashboard.AskChanged=SetAsk;
+            notify=LoadNotify(NotifyPath);dashboard.ShowNotify(notify);dashboard.NotifyTest=TestNotify;
             dashboard.ApplyColumns(LoadColumns(ColumnsPath));dashboard.ColumnsChanged=SaveColumns;
-            dashboard.AvgWarnChanged=ticks=>{avgWarnTicks=ticks;try{DisplayPrefs.SaveAvgWarnTicks(DisplayPrefsPath,ticks);}catch(Exception ex){Log(string.Format(CultureInfo.InvariantCulture,PositionConsistency.NotSaved,LogExport.Reason(ex)));}RefreshPositionConsistencySafe();};
-            dashboard.LeaderBox.SelectionChanged+=(s,e)=>{if(engine.Attached)return;leaderName=dashboard.LeaderBox.SelectedItem as string ?? "";foreach(var row in dashboard.Rows){row.Role=row.Name==leaderName?"Leader":"Follower";if(row.Role=="Leader")row.Enabled=false;row.Changed();}dashboard.ResortLeaderFirst();};
-            dashboard.AccountGrid.RowEditEnding+=(s,e)=>Dispatch(()=>{foreach(var row in dashboard.Rows){row.Changed();}dashboard.UpdateCards();});
-            dashboard.InstrumentBox.LostKeyboardFocus+=(s,e)=>NormalizeInstrumentBox();
-            dashboard.InstrumentBox.KeyDown+=(s,e)=>{if(e.Key==System.Windows.Input.Key.Enter){NormalizeInstrumentBox();e.Handled=true;}};
-            WireWp1();WireWp2();WireWp3();
+            dashboard.LeaderBox.SelectionChanged+=(s,e)=>{
+                if(engine.Attached||loading)return;
+                leaderName=dashboard.LeaderBox.SelectedItem as string??"";
+                foreach(var row in dashboard.Rows)
+                {
+                    row.Role=row.Name==leaderName?"Leader":"Follower";
+                    if(row.Role=="Leader")row.Enabled=false;
+                    row.Changed();
+                }
+                dashboard.ResortLeaderFirst();dashboard.UpdateCards();
+            };
+            dashboard.InstrumentBox.LostKeyboardFocus+=(s,e)=>Safe(NormalizeInstrumentBox);
+            dashboard.InstrumentBox.KeyDown+=(s,e)=>{if(e.Key==System.Windows.Input.Key.Enter){Safe(NormalizeInstrumentBox);e.Handled=true;}};
+            dashboard.InstrumentPicked=()=>Safe(()=>{if(!engine.Attached){RecordRecent(dashboard.InstrumentBox.Text);NormalizeInstrumentBox();}});
+            dashboard.RecentRoots=LoadRecent;dashboard.ExportLog=ExportLogFile;dashboard.ClearQueue=()=>logs.Clear();
+            ShowSettings();
         }
-        // Work-package wiring hooks: each package fills only its own method.
-        void WireWp1()  // WP1 instrument picker / header
+        void ShowSettings()
         {
-            dashboard.InstrumentPicked+=()=>{if(engine.Attached)return;RecordRecent(dashboard.InstrumentBox.Text);NormalizeInstrumentBox();dashboard.UpdateCards();};
-            dashboard.RecentRoots=LoadRecent;
-            string actual="";
-            try{var v=NinjaTrader.Core.Globals.ProductVersion;if(v!=null)actual=v.ToString();}catch{}
-            dashboard.HeaderNotice=NtVersion.Notice(actual);
-            if(!string.IsNullOrEmpty(dashboard.HeaderNotice)&&!ntVersionLogged){ntVersionLogged=true;Log(dashboard.HeaderNotice);}
+            dashboard.ZoneBox.Text=zone;dashboard.HourBox.Text=resetHour.ToString(CultureInfo.InvariantCulture);
+            dashboard.Boundary.SelectedIndex=boundaryMode==BoundaryMode.Notify?1:0;
+            dashboard.DefaultsForm.Load(Defaults.NewAccount());
+            dashboard.ShowCurrency=Display.ShowCurrency;dashboard.CurrencyBox.IsChecked=Display.ShowCurrency;
+            dashboard.SetAvgWarnTicks(avgWarnTicks);dashboard.FolderNote.Text=DirectoryPath;
         }
-        //
-        //
-        //
-        void WireWp2(){}  // WP2 monitor + settings pages (all wiring lives in the view constructor / build methods)
-        //
-        //
-        //
-        void WireWp3(){dashboard.ExportLog=ExportLogFile;dashboard.ClearQueue=()=>logs.Clear();}  // WP3 log page
-        //
-        //
-        //
-        // Switching language rebuilds the view (all labels are created once). Rows, ticks, drafts and the log are carried over;
-        // nothing reaches the engine, and it is refused while a session is attached so a running copy is never disturbed.
+        void Safe(Action work)
+        {
+            try{work();}
+            catch(Exception ex){Report("UI action failed: "+LogExport.Detail(ex),true);}
+        }
+        void Report(string message,bool error)
+        {
+            Log(message);dashboard.SaveStatus.Text=Lang.Show(message);
+            dashboard.Feedback.Text=error?Lang.Show(message):"";
+            dashboard.SaveStatus.Foreground=error?DashboardView.Bad:DashboardView.Good;
+        }
+        void ApplySnapshot(bool repaint=true)
+        {
+            var session=engine.Snapshot;
+            if(session.Generation!=engine.SessionGeneration)return;
+            if(session.Attached)
+            {
+                dashboard.StartPending=false;
+                dashboard.DryRunBox.IsChecked=session.DryRun;
+            }
+            if(!session.Attached&&dashboard.Session.Attached)
+                foreach(var row in dashboard.Rows)row.InvalidateSessionActivity();
+            dashboard.Session=session;
+            foreach(var row in dashboard.Rows)row.FlattenPending=session.Reconciliation.Any(i=>i.AccountKey==row.Name);
+            if(repaint)dashboard.UpdateCards();
+        }
         bool ChangeLanguage(string code)
         {
-            if(!Lang.IsValid(code))return false;
-            if(engine.Attached){Log("Language can only be changed while stopped (not attached to a session).");return false;}
-            if(!dashboard.TryCommitSettings()){Log("Settings NOT saved: correct invalid per-account Ratio / row values first.");return false;}
-            Persist();SaveLanguage(code);Lang.Set(code);
-            string instrument=dashboard.InstrumentBox.Text;int tab=dashboard.Sections.SelectedIndex;
-            dashboard=new DashboardView();Content=dashboard;WireDashboard();
-            dashboard.InstrumentBox.Text=instrument;dashboard.SetAvgWarnTicks(avgWarnTicks);
-            loading=false;Refresh();syncNames=CurrentAccountNames();
-            dashboard.Sections.SelectedIndex=Math.Max(0,Math.Min(tab,dashboard.Sections.Items.Count-1));
-            RedrawLog();dashboard.UpdateCards();
+            if(!Lang.IsValid(code)||engine.Attached||modal)return false;
+            string error;if(!TryCommitAndPersist(out error)){Report(error,true);return false;}
+            bool dry=dashboard.DryRunBox.IsChecked==true;
+            var ticks=dashboard.Rows.Where(r=>r.Enabled).Select(r=>r.Name).ToArray();
+            var names=dashboard.SelectedAccounts().Select(r=>r.Name).ToArray();
+            string instrument=dashboard.InstrumentBox.Text;int tab=dashboard.Sections.SelectedIndex,category=dashboard.Categories.SelectedIndex;
+            SaveLanguage(code);Lang.Set(code);dashboard=new DashboardView();Content=dashboard;WireDashboard();
+            dashboard.DryRunBox.IsChecked=dry;dashboard.InstrumentBox.Text=instrument;
+            Refresh();syncNames=CurrentAccountNames();
+            foreach(var r in dashboard.Rows)
+            {
+                if(ticks.Contains(r.Name))r.Enabled=true;
+                if(names.Contains(r.Name))dashboard.AccountList.SelectedItems.Add(r);
+            }
+            dashboard.Sections.SelectedIndex=tab;dashboard.Categories.SelectedIndex=category;
+            RedrawLog();ApplySnapshot();
             Log(Lang.F("Language changed to {0}.",Lang.Names[Array.IndexOf(Lang.Codes,code)]));
             return true;
         }
@@ -5020,60 +6016,89 @@ stateChanged(attached,"GUARDED PAUSE — no new entries; existing lifecycle + ne
         void LoadDefault()
         {
             string index=Path.Combine(DirectoryPath,"last-workspace.xml");
-            try {if(File.Exists(index)){var x=XElement.Load(index);string id=(string)x.Attribute("id");Guid g;if(Guid.TryParseExact(id,"N",out g)){string file=Path.Combine(DirectoryPath,id+".xml");if(File.Exists(file))ApplyXml(XElement.Load(file));}}}
+            try {if(File.Exists(index)){var x=XElement.Load(index);string id=(string)x.Attribute("id");Guid g;if(Guid.TryParseExact(id,"N",out g)){string file=Path.Combine(DirectoryPath,id+".xml");if(File.Exists(file)){instanceId=id;ApplyXml(XElement.Load(file));}}}}
             catch(Exception ex){settingsCorrupt=true;Log("Settings index unreadable — Start blocked. "+LogExport.Reason(ex));}
         }
-        void LoadDisk() {if(File.Exists(SettingsPath))ApplyXml(XElement.Load(SettingsPath));}
+        internal CopyDefaults Defaults=new CopyDefaults();
+        internal DisplayPrefs.Settings Display=new DisplayPrefs.Settings();
         void ApplyXml(XElement x)
         {
-            var records=SettingsStore.FromXml(x);saved.Clear();foreach(var r in records)saved[r.Name]=r;
-            dashboard.InstrumentBox.Text=(string)x.Attribute("instrument")??"MES 12-26";
+            var records=SettingsStore.FromXml(x);
+            Defaults=SettingsStore.ReadDefaults(x);x=SettingsStore.Session(x);
+            Display.ShowCurrency=(bool?)x.Attribute("showCurrency")??true;
+            Display.Density=(string)x.Attribute("density")??"Comfortable";
+            Display.AvgWarnTicks=avgWarnTicks;
+            saved.Clear();foreach(var r in records)saved[r.Name]=r;
+            dashboard.InstrumentBox.Text=(string)x.Attribute("instrument")??dashboard.InstrumentBox.Text;
             
             string z=(string)x.Attribute("zone")??"Central Standard Time";TimeZoneInfo.FindSystemTimeZoneById(z);zone=z;
             resetHour=(int?)x.Attribute("resetHour")??17;if(resetHour<0||resetHour>23)throw new InvalidDataException(Lang.T("Reset hour outside 0–23"));
             lastDay=(string)x.Attribute("lastDay")??"";boundaryMode=BoundaryMode.Parse((string)x.Attribute("boundary"));leaderName=(string)x.Attribute("leader")??"";
-            // Enabled, pause/arm and live permissions are intentionally NOT persisted.
+            // Enabled and pause/arm state are intentionally NOT persisted.
         }
         void Refresh()
         {
             if(engine.Attached){Log("Refresh blocked while managing a session.");return;}
-            if(loading)return;loading=true;
+            if(dashboard.Rows.Any(r=>r.HasDraftError)){Log("Correct invalid settings before refreshing accounts.");return;}
+            if(loading||modal||dashboard.StartPending)return;loading=true;
             try
             {
                 foreach(var r in dashboard.Rows)saved[r.Name]=Record(r);MergeLatches();
-                Account[] accounts;lock(Account.All)accounts=Account.All.Where(a=>dashboard.ShowLive.IsChecked==true||CopierEngine.Listable(a)).OrderBy(a=>a.Name).ToArray();
+                Account[] accounts;lock(Account.All)accounts=Account.All.Where(a=>CopierEngine.Listable(a)).OrderBy(a=>a.Name).ToArray();
+                var selected=dashboard.Rows.Where(r=>r.Enabled).Select(r=>r.Account).ToArray();
                 dashboard.Rows.Clear();
                 foreach(var a in accounts)
                 {
                     SavedAccount stored;saved.TryGetValue(a.Name,out stored);
                     dashboard.Rows.Add(new AccountRow {Account=a,Name=a.Name,Role=a.Name==leaderName?"Leader":"Follower",Currency=a.Denomination.ToString(),Connection=a.Connection==null?"Disconnected":a.Connection.Status.ToString(),Status=stored!=null&&stored.Latch.Locked?stored.Latch.Reason:"Disarmed",Settings=WithAlias(stored==null?NewSettingsFor(a):stored.Settings.Clone(),a.Name),Latch=stored==null?new RiskLatch():new RiskLatch {Locked=stored.Latch.Locked,Reason=stored.Latch.Reason}});
                 }
-                string keep=leaderName;dashboard.LeaderBox.ItemsSource=accounts.Where(CopierEngine.Listable).Select(a=>a.Name).ToArray();if(!string.IsNullOrEmpty(keep)&&accounts.Any(a=>a.Name==keep))dashboard.LeaderBox.SelectedItem=keep;else if(dashboard.LeaderBox.Items.Count>0)dashboard.LeaderBox.SelectedItem=DashboardChoices.DefaultLeader(dashboard.LeaderBox.Items.Cast<string>());
-                RefreshPositionConsistencySafe();
+                dashboard.OfflineLocks=saved.Values.Where(v=>v.Latch.Locked&&!accounts.Any(a=>a.Name==v.Name))
+                    .Select(v=>new AccountRow{Name=v.Name,Role="Follower",Settings=v.Settings.Clone(),Connection="Disconnected",Latch=v.Latch}).ToArray();
+                string keep=leaderName;dashboard.LeaderBox.ItemsSource=accounts.Where(CopierEngine.Listable).Select(a=>a.Name).ToArray();if(!string.IsNullOrEmpty(keep)&&accounts.Any(a=>a.Name==keep))dashboard.LeaderBox.SelectedItem=keep;else dashboard.LeaderBox.SelectedIndex=-1;
+                foreach(var row in dashboard.Rows)if(selected.Contains(row.Account))row.Enabled=true;
+                dashboard.ResortLeaderFirst();RefreshPositionConsistencySafe();
                 dashboard.UpdateCards();
             }
             catch(Exception ex){Log("Refresh error: "+LogExport.Detail(ex));}finally{loading=false;}
         }
-        static RiskSettings NewSettingsFor(Account a){var r=new RiskSettings();r.Alias=CopierEngine.AliasFor(a.Name);return r;}
-        // Every listed account shows an alias: a saved / sim-allow alias wins, otherwise the generated short one.
+        RiskSettings NewSettingsFor(Account a){return Defaults.NewAccount();}
         static RiskSettings WithAlias(RiskSettings r,string name){if(string.IsNullOrWhiteSpace(r.Alias))r.Alias=ColumnPrefs.DefaultAlias(name);return r;}
         static SavedAccount Record(AccountRow r) {return new SavedAccount {Name=r.Name,Settings=r.Settings.Clone(),Latch=new RiskLatch {Locked=r.Latch.Locked,Reason=r.Latch.Reason}};}
         XElement Export()
         {
             foreach(var r in dashboard.Rows)saved[r.Name]=Record(r);
-            var x=SettingsStore.ToXml(saved.Values,dashboard.InstrumentBox.Text.Trim(),zone,resetHour);x.SetAttributeValue("id",instanceId);x.SetAttributeValue("leader",leaderName);x.SetAttributeValue("lastDay",lastDay);x.SetAttributeValue("boundary",boundaryMode);return x;
+            var x=SettingsStore.ToXml(saved.Values,dashboard.InstrumentBox.Text.Trim(),zone,resetHour,Defaults);
+            var session=SettingsStore.Session(x);
+            x.SetAttributeValue("id",instanceId);session.SetAttributeValue("leader",leaderName);
+            session.SetAttributeValue("lastDay",lastDay);session.SetAttributeValue("boundary",boundaryMode);
+            session.SetAttributeValue("showCurrency",Display.ShowCurrency);session.SetAttributeValue("density",Display.Density);
+            return x;
         }
-        void Persist()
+        internal bool TryCommitAndPersist(out string error,bool background=false)
         {
-            if(!dashboard.TryCommitSettings()){Log("Settings NOT saved: correct invalid per-account Ratio / row values first.");return;}
-            try {if(settingsCorrupt)throw new InvalidDataException(Lang.T("Previously unreadable settings; preserve original files, restore a verified backup before restarting."));SettingsStore.AtomicSave(SettingsPath,Export());SettingsStore.AtomicSave(Path.Combine(DirectoryPath,"last-workspace.xml"),new XElement("Last",new XAttribute("id",instanceId)));}
-            catch(Exception ex){settingsCorrupt=true;engine.GuardedPause();Log("PERSISTENCE ERROR — entries paused, restart blocked until reviewed: "+LogExport.Reason(ex));}
+            if(settingsCorrupt){error="Unreadable settings. Start blocked to preserve the original file.";return false;}
+            // Periodic risk checkpoints use accepted settings. Editing an unsaved alert address must
+            // neither suppress a high-water update nor pause a running session.
+            Func<bool> validate=dashboard.TryCommitSettings;
+            if(background)validate=()=>dashboard.Rows.All(r=>!r.HasDraftError&&r.Settings.Valid());
+            bool savedOk=SettingsStore.TryCommitAndPersist(validate,()=>{
+                SettingsStore.AtomicSave(SettingsPath,Export());
+                SettingsStore.AtomicSave(Path.Combine(DirectoryPath,"last-workspace.xml"),new XElement("Last",new XAttribute("id",instanceId)));
+            },out error);
+            if(!savedOk&&engine.Attached)engine.GuardedPause();
+            return savedOk;
         }
-        void Log(string message)
+        void Persist(){string error;if(!TryCommitAndPersist(out error,true))Log(error);}
+        void Log(string message){RecordLog(message,null);}
+        void RecordLog(string message,CopierEvent structured)
         {
             Action record=()=>
             {
-                var line=LogClassifier.Classify(message,dashboard.Rows.Select(r=>r.Name));line.Time=DateTime.Now;
+                var line=structured==null?LogClassifier.Classify(message,dashboard.Rows.Select(r=>r.Name)):LogClassifier.Classify(structured);if(structured==null)line.Time=DateTime.Now;
+                if(dashboard.StartPending&&(line.Text.StartsWith("Start refused:",StringComparison.Ordinal)||line.Level=="Error"&&!engine.Attached))
+                {dashboard.StartPending=false;dashboard.UpdateCards();}
+                if(line.Level=="Error"||line.Text.StartsWith("Start refused:",StringComparison.Ordinal)||line.Text.StartsWith("Stop refused:",StringComparison.Ordinal))
+                    dashboard.Feedback.Text=line.MessageText;
                 logs.Enqueue(line);while(logs.Count>LogCap)logs.Dequeue();
                 dashboard.AddLog(line);AppendDailyFile(line);NotifyFor(line);
             };
@@ -5083,38 +6108,16 @@ stateChanged(attached,"GUARDED PAUSE — no new entries; existing lifecycle + ne
             if(closing){CloseTimeFileLine(message);return;}
             Dispatch(record);
         }
-        AccountRow[] Selected() {return dashboard.SelectedRows();}
-        // Title stays English: automation finds this dialog by it and must not depend on the picked language. Body text is translated.
-        bool Confirm(string text) {return MessageBox.Show(Window.GetWindow(this),text,"KINFX confirmation",MessageBoxButton.YesNo,MessageBoxImage.Warning)==MessageBoxResult.Yes;}
+        bool Confirm(string text){return Show(new ConfirmationDialog(text));}
         // A skippable confirmation. When the user turned this kind off (Settings tab, "Ask before") the action goes ahead and the Logs tab says so.
-        // riskWarning=true (an account in scope is not confirmed simulated) always shows the window, whatever was saved.
-        bool Confirm(string kind,string text,bool riskWarning)
+        bool ConfirmScope(string kind,string text)
         {
-            askSkipped=LoadAsk(AskPath); // another Dashboard tab may have changed it: the file is the only truth (unreadable file = ask everything)
-            if(ConfirmPrefs.MustAsk(kind,askSkipped,riskWarning))return Confirm(text);
+            askSkipped=LoadAsk(AskPath);
+            if(ConfirmPrefs.MustAsk(kind,askSkipped))return Confirm(text);
             Log("Confirmation skipped (turned off on the Settings tab): "+ConfirmPrefs.Label(kind));
-#if KINFX_SIM_TEST
-            if(kind==ConfirmPrefs.Start)Log(dashboard.DryRunBox!=null&&dashboard.DryRunBox.IsChecked==true?"Dry run is ON: nothing will be sent.":"Dry run is OFF: real simulation orders WILL be sent.");
-#endif
             return true;
         }
-        // Start / Flatten confirmation for a scope. All accounts confirmed simulated: the normal (skippable) window.
-        // Any account NOT confirmed (a prop-firm account KINFX cannot tell from a funded / live one): a risk warning naming them, never skippable;
-        // only on Yes are they written to sim-allow.txt (so it is asked once per account), and only then does the engine accept them.
-        bool ConfirmScope(string kind,string text,Account[] scope)
-        {
-            var unconfirmed=scope.Where(a=>a!=null&&!CopierEngine.Sim(a)).Select(a=>a.Name).Distinct().ToArray();
-            if(unconfirmed.Length==0)return Confirm(kind,text,false);
-#if KINFX_SIM_TEST
-            if(!Confirm(kind,Lang.F("RISK WARNING: not confirmed as simulated: {0}\nKINFX cannot tell a prop-firm evaluation account from a funded or live account. If any of these is funded or live, REAL MONEY is at risk.\nYes = these are simulated / evaluation accounts; remember them (sim-allow.txt) so this is not asked again. No = cancel.",string.Join(", ",unconfirmed))+"\n\n"+text,true)){Log("Cancelled at the risk warning: "+string.Join(", ",unconfirmed));return false;}
-            string err=CopierEngine.RememberSimulated(unconfirmed);
-            if(err!=null){Log("Account confirmation NOT saved, nothing sent: "+err);return false;}
-            Log("Confirmed as simulated by you (saved in sim-allow.txt): "+string.Join(", ",unconfirmed));return true;
-#else
-            Log("LIVE BLOCKED in v0.2. Only Simulator / Playback; no live override is provided.");return false;
-#endif
-        }
-        HashSet<string> askSkipped=new HashSet<string>(StringComparer.Ordinal);
+        HashSet<string> askSkipped;
         string AskPath {get{return Path.Combine(DirectoryPath,"confirm-prefs.txt");}}
         static HashSet<string> LoadAsk(string path){try{if(File.Exists(path))return ConfirmPrefs.Parse(File.ReadAllLines(path));}catch{}return new HashSet<string>(StringComparer.Ordinal);}
         void SetAsk(string kind,bool ask)
@@ -5122,59 +6125,181 @@ stateChanged(attached,"GUARDED PAUSE — no new entries; existing lifecycle + ne
             if(!ConfirmPrefs.Known(kind))return;
             askSkipped=LoadAsk(AskPath); // merge with what other tabs saved, never overwrite it with an older copy
             bool changed=ask?askSkipped.Remove(kind):askSkipped.Add(kind);if(!changed){ShowAsk();return;}
-            try{Directory.CreateDirectory(DirectoryPath);SettingsStore.AtomicWriteLines(AskPath,ConfirmPrefs.Serialize(askSkipped));Log(ask?"Confirmation turned back on: "+ConfirmPrefs.Label(kind):"Confirmation turned off: "+ConfirmPrefs.Label(kind)+" (risk warnings and Unlock are still always asked)");}
+            try{Directory.CreateDirectory(DirectoryPath);SettingsStore.AtomicWriteLines(AskPath,ConfirmPrefs.Serialize(askSkipped));Log(ask?"Confirmation turned back on: "+ConfirmPrefs.Label(kind):"Confirmation turned off: "+ConfirmPrefs.Label(kind)+" (Unlock still requires confirmation)");}
             catch(Exception ex){if(ask)askSkipped.Add(kind);else askSkipped.Remove(kind);Log("Settings NOT saved: "+LogExport.Reason(ex));ShowAsk();}
         }
         string ColumnsPath {get{return Path.Combine(DirectoryPath,"columns.txt");}}
-        static HashSet<string> LoadColumns(string path){return ColumnPrefs.Load(path);}
+        static HashSet<string> LoadColumns(string path){try{return new HashSet<string>(File.ReadAllLines(path).Where(l=>l.StartsWith("show=monitor:",StringComparison.Ordinal)).Select(l=>l.Substring(13)));}catch{return new HashSet<string>();}}
         // Display only: never touches settings, engine or orders. A failed save keeps the on-screen choice for this window and says so.
-        void SaveColumns(HashSet<string> hidden){try{Directory.CreateDirectory(DirectoryPath);SettingsStore.AtomicWriteLines(ColumnsPath,ColumnPrefs.Serialize(hidden));}catch(Exception ex){Log("Settings NOT saved: "+LogExport.Reason(ex));}}
+        void SaveColumns(HashSet<string> visible){try{Directory.CreateDirectory(DirectoryPath);SettingsStore.AtomicWriteLines(ColumnsPath,visible.OrderBy(k=>k).Select(k=>"show=monitor:"+k).ToArray());}catch(Exception ex){Log("Settings NOT saved: "+LogExport.Reason(ex));}}
         void ShowAsk(){foreach(var k in ConfirmPrefs.Kinds){var cb=dashboard.AskBox(k);if(cb!=null)cb.IsChecked=!askSkipped.Contains(k);}}
         void Command(string c)
         {
-            try
-            {
-                if(!DashboardSafety.CanExecute(c)){Log("REVIEW HOLD: trading and bulk edits disabled. Inspect Dashboard only; use native NT8 for positions.");return;}
-                if(c=="refresh"){Refresh();return;}if(c=="save"){Persist();Log("Settings saved; startup stays disarmed.");return;}
-                if(c=="pause"){engine.GuardedPause();return;}if(c=="resume"){Resume();return;}if(c=="refollow"){RefollowClosed(false);return;}if(c=="stop"){engine.StopFlat();return;}
-                if(c=="start"){Start();return;}if(c=="flattenSelected"||c=="flattenAll"){Flatten(c=="flattenSelected"?Selected():dashboard.Rows.ToArray(),ConfirmPrefs.KindFor(c));return;}
-                if(c=="pauseSelected"||c=="resumeSelected"){dashboard.SetSelectedPause(c=="pauseSelected");return;}
-                if(engine.Attached){Log("Settings / enabled edits blocked during session. Pause per account or stop when flat first.");return;}
-                if(c=="daySettings"){EditTradingDay();return;}
-                if(c=="unlockAll"){UnlockAll();return;}
-                if(c=="batch"){Edit(Selected());return;}
-                if(c=="enable"||c=="disable"){foreach(var row in Selected()){row.Enabled=c=="enable"&&row.Role!="Leader"&&CopierEngine.Listable(row.Account);row.Changed();}dashboard.UpdateCards();}
-            }
-            catch(Exception ex){Log("UI action failed: "+LogExport.Detail(ex));}
+            dashboard.Feedback.Text="";
+            Safe(()=>{
+                if(dashboard.StartPending&&c!="stop")return;
+                switch(c)
+                {
+                    case "refresh":Refresh();return;
+                    case "pause":engine.GuardedPause();return;
+                    case "resume":Resume();return;
+                    case "refollow":RefollowClosed();return;
+                    case "stop":engine.StopFlat();dashboard.StartPending=false;dashboard.UpdateCards();return;
+                    case "start":Start();return;
+                    case "flattenSelected":Flatten(dashboard.Highlighted().Where(r=>r.Role!="Leader").ToArray(),ConfirmPrefs.FlattenScope);return;
+                    case "flattenManaged":
+                        var session=engine.Snapshot;
+                        if(session.Attached)Flatten(session.Followers.Select(f=>dashboard.Rows.Single(r=>r.Name==f.Name)).ToArray(),ConfirmPrefs.FlattenScope,true);
+                        return;
+                    case "alerts":SaveOptions(c);return;
+                }
+                if(engine.Attached){Report("Stop flat before risk edits. Active engine uses immutable settings snapshots.",true);return;}
+                var rows=dashboard.SelectedAccounts();
+                switch(c)
+                {
+                    case "save":case "day":case "defaults": SaveOptions(c);return;
+                    case "unlockAll":UnlockAll();return;
+                    case "resetOne":ResetBaselines(rows.Length==1?rows:new AccountRow[0]);return;
+                    case "resetAll":ResetBaselines(dashboard.Rows.Where(r=>r.Role!="Leader").ToArray());return;
+                    case "applyDefaults":
+                        rows=rows.Where(r=>r.Role!="Leader").ToArray();
+                        RiskSettings value;
+                        if(!dashboard.DefaultsForm.TryRead(out value)){Report("Check quantities and limits. Use a decimal point.",true);return;}
+                        ApplyChanges(rows,rows.Select(r=>value.ApplyTo(r.Settings)).ToArray(),true);return;
+                    case "preset":
+                        var preset=dashboard.SelectedPreset;if(preset==null)return;
+                        string root=InstrumentText().Split(' ')[0].ToUpperInvariant();
+                        ApplyChanges(rows,rows.Select(r=>preset.Apply(r.Settings,root,dashboard.OptionalLoss.IsChecked==true)).ToArray(),true);return;
+                }
+            });
         }
-        void EditTradingDay()
+        void SaveOptions(string kind)
         {
-            var window=new Window {Title=Lang.T("Trading-day settings (local observation)"),Width=500,Height=340,Owner=Window.GetWindow(this),WindowStartupLocation=WindowStartupLocation.CenterOwner,Background=DashboardView.Canvas,Foreground=DashboardView.Ink};
-            var panel=new StackPanel {Margin=new Thickness(20)};window.Content=panel;
-            panel.Children.Add(new TextBlock {Text=Lang.T("Windows timezone ID (DST aware)"),Margin=new Thickness(0,0,0,8)});var z=new TextBox {Text=zone,Padding=new Thickness(8)};panel.Children.Add(z);
-            panel.Children.Add(new TextBlock {Text=Lang.T("Reset boundary hour 0–23 (no automatic latch / baseline reset)"),TextWrapping=TextWrapping.Wrap,Margin=new Thickness(0,10,0,8)});var h=new TextBox {Text=resetHour.ToString(),Padding=new Thickness(8)};panel.Children.Add(h);
-            var pauseAt=new CheckBox{Content=Lang.T("Pause new entries at the boundary (off = notice only)"),IsChecked=boundaryMode==BoundaryMode.Pause,Foreground=DashboardView.Ink,Margin=new Thickness(0,12,0,0),Tag="boundaryPause"};panel.Children.Add(pauseAt);
-            var apply=new Button {Content=Lang.T("Confirm local day boundary"),Padding=new Thickness(8),Margin=new Thickness(0,14,0,0)};panel.Children.Add(apply);
-            apply.Click+=(s,e)=>{try{TimeZoneInfo.FindSystemTimeZoneById(z.Text.Trim());int hour;if(!int.TryParse(h.Text,out hour)||hour<0||hour>23)throw new ArgumentException(Lang.T("Hour must be 0–23"));zone=z.Text.Trim();resetHour=hour;boundaryMode=pauseAt.IsChecked==true?BoundaryMode.Pause:BoundaryMode.Notify;lastDay=RiskPolicy.TradingDay(DateTime.UtcNow,zone,resetHour);Persist();window.Close();}catch(Exception ex){MessageBox.Show(window,ex.Message,Lang.T("Invalid trading-day setting"));}};window.ShowDialog();
+            if(!dashboard.TryCommitSettings()){Report("Check account values, day, drift and alert settings.",true);return;}
+            var previousDefaults=Defaults;
+            string previousZone=zone,previousMode=boundaryMode,previousDay=lastDay;
+            int previousHour=resetHour;bool previousCurrency=Display.ShowCurrency;
+            if(kind=="defaults"||kind=="save")Defaults=dashboard.DefaultsForm.Read();
+            if(kind=="day"||kind=="save")
+            {
+                zone=dashboard.ZoneBox.Text.Trim();resetHour=int.Parse(dashboard.HourBox.Text,CultureInfo.InvariantCulture);
+                boundaryMode=dashboard.Boundary.SelectedIndex==1?BoundaryMode.Notify:BoundaryMode.Pause;
+                lastDay=RiskPolicy.TradingDay(DateTime.UtcNow,zone,resetHour);
+            }
+            bool alerts=kind=="save"||kind=="alerts";
+            if(alerts)Display.ShowCurrency=dashboard.ShowCurrency=dashboard.CurrencyBox.IsChecked==true;
+            string error;
+            if(!TryCommitAndPersist(out error))
+            {
+                Defaults=previousDefaults;zone=previousZone;resetHour=previousHour;boundaryMode=previousMode;lastDay=previousDay;
+                dashboard.ShowCurrency=Display.ShowCurrency=previousCurrency;
+                Report(error,true);return;
+            }
+            if(alerts)
+            {
+                int ticks=int.Parse(dashboard.DriftBox.Text,CultureInfo.InvariantCulture);
+                DisplayPrefs.SaveAvgWarnTicks(DisplayPrefsPath,ticks);Display.AvgWarnTicks=avgWarnTicks=ticks;
+                RefreshPositionConsistencySafe();
+                if(!SaveNotify(dashboard.ReadNotify()))return;
+            }
+            dashboard.UpdateCards();Report("Settings saved.",false);
+        }
+        void ResetBaselines(AccountRow[] rows)
+        {
+            if(rows.Length==0||engine.Attached){Report("Select accounts first.",true);return;}
+            var inst=Instrument.GetInstrument(InstrumentText(),false);
+            if(inst==null||!Confirm(Lang.F("Reset observed P/L baselines on {0}? Locks and high-water marks remain.",inst.FullName)+"\n"+string.Join("\n",rows.Select(r=>r.Name))))return;
+            var changes=new List<RiskSettings>();
+            foreach(var row in rows)
+            {
+                var a=row.Account;
+                if(!engine.CanUnlock(row.Name)||!CopierEngine.Listable(a)||!CopierEngine.Clean(a,inst))
+                {Report("Unlock requires selected instrument flat / no working orders.",true);return;}
+                var next=row.Settings.Clone();
+                next.Baseline=a.Get(AccountItem.RealizedProfitLoss,a.Denomination)+a.Get(AccountItem.UnrealizedProfitLoss,a.Denomination);
+                next.BaselineSet=true;
+                changes.Add(next);
+            }
+            ApplyChanges(rows,changes.ToArray(),false);
+        }
+        void ApplyChanges(AccountRow[] rows,RiskSettings[] changes,bool ask)
+        {
+            if(rows.Length==0){Report("Select accounts first.",true);return;}
+            if(ask&&!Confirm(Lang.F("Apply changes to {0} accounts?",rows.Length)+"\n"+string.Join("\n",rows.Select(r=>r.Name))))return;
+            if(engine.Attached||rows.Any(r=>!dashboard.Rows.Contains(r))||changes.Any(x=>!x.Valid())||!dashboard.TryCommitSettings())
+            {Report("Check account values, day, drift and alert settings.",true);return;}
+            var originals=rows.Select(r=>r.Settings).ToArray();
+            for(int i=0;i<rows.Length;i++)rows[i].Settings=changes[i];
+            string error;bool ok=TryCommitAndPersist(out error);
+            if(!ok)for(int i=0;i<rows.Length;i++){rows[i].Settings=originals[i];saved[rows[i].Name]=Record(rows[i]);}
+            dashboard.RefreshAccountViews();
+            dashboard.UpdateCards();Report(ok?"Settings saved.":error,!ok);
+        }
+        void Edit(AccountRow[] rows,bool batch)
+        {
+            if(rows.Length==0||!batch&&rows.Length!=1){Report("Select accounts first.",true);return;}
+            if(engine.Attached){Report("Stop flat before risk edits. Active engine uses immutable settings snapshots.",true);return;}
+            if(batch)
+            {
+                var dialog=new BulkApplyDialog(rows,dashboard.Rows.FirstOrDefault(r=>r.Role=="Leader"));
+                if(Show(dialog))ApplyChanges(rows,dialog.Results,false);
+                return;
+            }
+            var editor=new AccountEditorDialog(rows[0]);
+            if(!Show(editor))return;
+            if(editor.StateAction=="reset")ResetBaselines(rows);
+            else if(editor.StateAction=="unlock")RequestUnlock(rows[0]);
+            else ApplyChanges(rows,new[]{editor.Result},false);
+        }
+        void RequestUnlock(AccountRow row)
+        {
+            if(row.Latch.Locked&&Confirm(Lang.F("Account {0} remains LOCKED: {1}.\nRequest unlock? This does NOT arm copying; current risk conditions will be rechecked, baseline unchanged.",row.Name,Lang.Show(row.Latch.Reason))))
+            {Unlock(row);dashboard.UpdateCards();}
+        }
+        void Review(ReconciliationItem item)
+        {
+            var current=engine.Snapshot.Reconciliation.FirstOrDefault(i=>i.RequestId==item.RequestId);
+            if(current==null)return;
+            var dialog=new ReconciliationDialog(current);
+            if(!Show(dialog)||!engine.Snapshot.Reconciliation.Any(i=>i.AccountKey==item.AccountKey&&i.RequestId==item.RequestId))return;
+            if(dialog.Verified)engine.AcknowledgeFlattenConfirmed(item.AccountKey);
+            else engine.AcknowledgeFlattenAbandoned(item.AccountKey);
         }
         void Start()
         {
-            if(!dashboard.AccountGrid.CommitEdit(DataGridEditingUnit.Cell,true)||!dashboard.AccountGrid.CommitEdit(DataGridEditingUnit.Row,true)){Log("Start refused: unresolved inline validation error.");return;}
-            if(settingsCorrupt){Log("Start blocked: settings persistence error. Review / reset while disarmed.");return;}
+            if(dashboard.StartPending||engine.Attached||engine.PendingFlatten){Report("Resolve the active session or pending flatten first.",true);return;}
+            if(!dashboard.TryCommitSettings()){Report("Check account values, day, drift and alert settings.",true);return;}
+            if(settingsCorrupt){Report("Start blocked: settings persistence error. Review / reset while disarmed.",true);return;}
             var leader=dashboard.Rows.FirstOrDefault(r=>r.Name==(string)dashboard.LeaderBox.SelectedItem);
-            if(leader==null){Log("Choose a simulation leader.");return;}
-            var inst=Instrument.GetInstrument(InstrumentText(),false);if(inst==null){Log("Unknown exact instrument.");return;}
+            if(leader==null){Report("Choose a leader.",true);return;}
+            var inst=Instrument.GetInstrument(InstrumentText(),false);if(inst==null){Report("Unknown exact instrument.",true);return;}
             latchesUnreadable=false;MergeLatches();if(latchesUnreadable)return;foreach(var row in dashboard.Rows){SavedAccount stored;if(saved.TryGetValue(row.Name,out stored)&&stored.Latch.Locked)row.Latch=stored.Latch;}
-            var selected=dashboard.Rows.Where(r=>r.Enabled&&r!=leader&&!r.Paused).ToArray();if(selected.Length==0){Log("Enable at least one unpaused follower.");return;}
-            if(selected.Any(r=>!r.Settings.Valid()||r.Latch.Locked)){Log("Invalid finite settings or risk-latched follower. Review Settings / confirmed reset.");return;}
-            if(!ConfirmScope(ConfirmPrefs.Start,Lang.F("Start simulation copying to exactly {0} follower account(s) on {1}?\n\n{2}\n\nLocal copier guards only. No adoption; all selected accounts must be flat / no working instrument orders.",selected.Length,inst.FullName,DashboardChoices.StartSummary(leader.Name,inst.FullName,2,selected.Select(r=>new StartSummaryRow{Name=string.IsNullOrEmpty(r.Settings.Alias)?r.Name:r.Settings.Alias+" ("+r.Name+")",Ratio=r.Settings.Ratio}).ToArray(),IsDryRun())),selected.Select(r=>r.Account).Concat(new[]{leader.Account}).ToArray()))return;
+            var selected=dashboard.Rows.Where(r=>r.Enabled&&r!=leader&&!r.Paused).ToArray();if(selected.Length==0){Report("Enable at least one unpaused follower.",true);return;}
+            if(selected.Any(r=>!r.Settings.Valid()||r.Latch.Locked)){Report("Invalid finite settings or risk-latched follower. Review Settings / confirmed reset.",true);return;}
+            var mode=CaptureMode();
+            var settings=selected.Select(r=>r.Settings.Clone()).ToArray();
+            var generation=engine.SessionGeneration;
+            if(!ConfirmScope(ConfirmPrefs.Start,Lang.F("Start copying to exactly {0} follower account(s) on {1}?\n\n{2}\n\nLocal copier guards only. No adoption; all selected accounts must be flat / no working instrument orders.",selected.Length,inst.FullName,DashboardChoices.StartSummary(leader.Name,inst.FullName,2,selected.Select((r,i)=>new StartSummaryRow{Name=string.IsNullOrEmpty(r.Settings.Alias)?r.Name:r.Settings.Alias+" ("+r.Name+")",Settings=settings[i]}).ToArray(),mode.DryRun))))return;
+            if(engine.SessionGeneration!=generation||engine.Attached||!dashboard.Rows.Contains(leader)||
+                selected.Any(r=>!dashboard.Rows.Contains(r)||!r.Enabled||r.Latch.Locked))return;
+            lock(Account.All)
+            {
+                if(selected.Concat(new[]{leader}).Any(r=>Account.All.Count(a=>a.Name==r.Name&&CopierEngine.Listable(a))!=1||
+                    !Account.All.Contains(r.Account))){Log("Start refused: refresh changed or ambiguous accounts.");return;}
+            }
+            var locks=SettingsStore.ReadLatches(LatchPath);
+            if(selected.Any(r=>locks.ContainsKey(r.Name))){Log("Start refused: risk lock changed during confirmation.");return;}
             // Explicit observed baseline initialization, persisted BEFORE subscriptions can arm.
-            foreach(var r in selected)if(!r.Settings.BaselineSet){double raw=r.Account.Get(AccountItem.RealizedProfitLoss,r.Account.Denomination)+r.Account.Get(AccountItem.UnrealizedProfitLoss,r.Account.Denomination);if(!RiskPolicy.Finite(raw)){Log("Invalid baseline telemetry: "+r.Name);return;}r.Settings.Baseline=raw;r.Settings.BaselineSet=true;}
-            Persist();if(settingsCorrupt)return;
-#if KINFX_SIM_TEST
-            try{engine.DryRun=dashboard.DryRunBox!=null&&dashboard.DryRunBox.IsChecked==true;}catch(InvalidOperationException ex){Log("Start refused: "+ex.Message);return;}
-#endif
-            engine.Start(leader.Account,inst,selected.Select(r=>Tuple.Create(r.Account,r.Settings.Clone(),new RiskLatch {Locked=r.Latch.Locked,Reason=r.Latch.Reason})));
+            foreach(var r in selected)if(!mode.DryRun&&!r.Settings.BaselineSet){double raw=r.Account.Get(AccountItem.RealizedProfitLoss,r.Account.Denomination)+r.Account.Get(AccountItem.UnrealizedProfitLoss,r.Account.Denomination);if(!RiskPolicy.Finite(raw)){Log("Invalid baseline telemetry: "+r.Name);return;}r.Settings.Baseline=raw;r.Settings.BaselineSet=true;}
+            string error;if(!TryCommitAndPersist(out error)){Report(error,true);return;}
+            var scope=selected.Select((r,i)=>{
+                settings[i].Baseline=r.Settings.Baseline;settings[i].BaselineSet=r.Settings.BaselineSet;
+                return Tuple.Create(r.Account,settings[i],new RiskLatch{Locked=r.Latch.Locked,Reason=r.Latch.Reason});
+            }).ToArray();
+            startFollowers=selected.Select(r=>r.Account).ToArray();
+            dashboard.StartPending=true;dashboard.UpdateCards();
+            try{engine.Start(leader.Account,inst,scope,mode);}
+            catch{dashboard.StartPending=false;dashboard.UpdateCards();throw;}
         }
         void Follow(AccountRow row,bool following)
         {
@@ -5187,49 +6312,27 @@ stateChanged(attached,"GUARDED PAUSE — no new entries; existing lifecycle + ne
         }
         void Pause(AccountRow row,bool paused)
         {if(row.Role=="Leader"){Log("Use global guarded pause for leader.");return;}row.Paused=paused;row.Changed();engine.PauseAccount(row.Name,paused);dashboard.UpdateCards();}
-        void Edit(AccountRow[] rows)
-        {
-            if(rows.Length==0){Log("Select accounts first.");return;}if(engine.Attached){Log("Stop flat before risk edits. Active engine uses immutable settings snapshots.");return;}
-            var dialog=new RiskSettingsDialog(rows[0].Settings,dashboard.InstrumentBox.Text.Split(' ')[0],rows.Length){Owner=Window.GetWindow(this)};
-            // Latch is not silently cleared by risk edits; explicit confirmation follows for a locked row.
-            if(dialog.ShowDialog()==true){foreach(var row in rows){double individualRatio=row.Ratio;row.Settings=dialog.Result.Clone();if(rows.Length>1)row.Settings.Ratio=individualRatio;row.Changed();}Persist();Log("Applied editable risk snapshot to "+rows.Length+" account(s); per-account ratios / latch unchanged for bulk edits.");}
-            if(rows.Length==1&&rows[0].Latch.Locked&&Confirm(Lang.F("Account {0} remains LOCKED: {1}.\nRequest unlock? This does NOT arm copying; current risk conditions will be rechecked, baseline unchanged.",rows[0].Name,Lang.Show(rows[0].Latch.Reason))))Unlock(rows[0]);
-        }
-        // Unlock all: one confirmation for every locked follower. Each account is checked with the same rules as the single unlock (RiskPolicy.UnlockBlock);
-        // only the ones that pass are unlocked, the rest stay locked and the Logs tab names why. Still disarmed afterwards; nothing is sent.
         // ---- S1: resume after a pause, trading-day boundary mode, re-follow closed followers ----
         string boundaryMode=BoundaryMode.Pause;
         void Resume()
         {
             if(!engine.CanResume){Log("Resume refused: entries were stopped by a safety block, not by a pause; Stop when flat, then Start.");return;}
-            if(!ConfirmScope(ConfirmPrefs.Start,Lang.T("Resume NEW entries?\n\nEntries the leader opened while paused are NOT copied (no catch-up); only later new entries are. Locked or unticked followers stay as they are."),new Account[0]))
+            if(!ConfirmScope(ConfirmPrefs.Resume,Lang.T("Resume NEW entries?\n\nEntries the leader opened while paused are NOT copied (no catch-up); only later new entries are. Locked or unticked followers stay as they are.")))
             {Log("Resume cancelled; still paused.");return;}
             engine.ResumeEntries();
         }
-        // auto=true: Tick() pass for opted-in followers; no dialog, one log line per account.
-        // Auto re-follow: one attempt per close, never spent while entries are off (see AutoRefollowGate).
-        readonly AutoRefollowGate autoRefollow=new AutoRefollowGate();
-        void RefollowClosed(bool auto)
+        void RefollowClosed()
         {
             if(!engine.Attached)return;
-            var leader=dashboard.Rows.FirstOrDefault(r=>r.Role=="Leader");int leaderPos=leader==null?0:leader.Position;
             var followers=dashboard.Rows.Where(r=>r.Role!="Leader").ToArray();
             AccountRow[] rows;
-            if(auto)
-            {
-                var eligible=followers.Where(r=>Refollow.Auto(r.AutoRefollow,r.UserFlattened,r.ExitClosed,r.Enabled||r.FollowPending,r.Latch.Locked,r.Paused,r.Connection=="Connected",r.Position,leaderPos)).Select(r=>r.Name);
-                var take=new HashSet<string>(autoRefollow.Take(engine.SessionGeneration,engine.EntriesArmed,eligible,followers.Where(r=>r.ExitClosed).Select(r=>r.Name)),StringComparer.Ordinal);
-                rows=followers.Where(r=>take.Contains(r.Name)).ToArray();
-                if(rows.Length==0)return;
-            }
-            else
             {
                 rows=followers.Where(r=>Refollow.Eligible(r.ExitClosed,r.Enabled||r.FollowPending,r.Latch.Locked,r.Paused,r.Connection=="Connected",r.Position)).ToArray();
                 if(rows.Length==0){Log("Re-follow: no closed account is flat, connected and unlocked.");return;}
-                if(!ConfirmScope(ConfirmPrefs.Start,Lang.F("Tick {0} closed account(s) again?\n{1}\n\nOnly LATER new entries are copied; nothing is caught up. Each account is checked again (flat, connected, unlocked).",rows.Length,string.Join("\n",rows.Select(r=>r.Alias.Length>0?r.Alias+" ("+r.Name+")":r.Name))),rows.Select(r=>r.Account).Where(a=>a!=null).ToArray()))
+                if(!ConfirmScope(ConfirmPrefs.Start,Lang.F("Tick {0} closed account(s) again?\n{1}\n\nOnly LATER new entries are copied; nothing is caught up. Each account is checked again (flat, connected, unlocked).",rows.Length,string.Join("\n",rows.Select(r=>r.Alias.Length>0?r.Alias+" ("+r.Name+")":r.Name)))))
                 {Log("Re-follow cancelled; nothing changed.");return;}
             }
-            foreach(var r in rows){r.Enabled=true;Log((auto?"Auto re-follow: ":"Re-follow: ")+r.Name+" — only later new entries are copied.");}
+            foreach(var r in rows){r.Enabled=true;Log("Re-follow: "+r.Name+" — only later new entries are copied.");}
             dashboard.UpdateCards();
         }
         void UnlockAll()
@@ -5237,7 +6340,7 @@ stateChanged(attached,"GUARDED PAUSE — no new entries; existing lifecycle + ne
             var locked=dashboard.Rows.Where(r=>r.Role!="Leader"&&r.Latch.Locked).ToArray();
             if(locked.Length==0){Log("Unlock all: no locked account.");return;}
             var inst=Instrument.GetInstrument(InstrumentText(),false);
-            if(inst==null){Log("Unknown exact instrument.");return;}
+            if(inst==null){Report("Unknown exact instrument.",true);return;}
             var ok=new List<AccountRow>();var keep=new List<string>();
             foreach(var row in locked)
             {
@@ -5245,7 +6348,8 @@ stateChanged(attached,"GUARDED PAUSE — no new entries; existing lifecycle + ne
                 try
                 {
                     var a=row.Account;
-                    if(a==null)why="Disconnected";
+                    if(!engine.CanUnlock(row.Name))why="Resolve active session or flatten first";
+                    else if(a==null)why="Disconnected";
                     else
                     {
                         bool connected=a.Connection!=null&&a.Connection.Status==ConnectionStatus.Connected;
@@ -5253,18 +6357,14 @@ stateChanged(attached,"GUARDED PAUSE — no new entries; existing lifecycle + ne
                         why=RiskPolicy.UnlockBlock(row.Settings,connected,connected&&CopierEngine.Clean(a,inst),raw-row.Settings.Baseline,equity);
                     }
                 }
-                catch(Exception ex){why=ex.Message;}
+                catch(Exception ex){why=LogExport.Detail(ex);}
                 if(why=="")ok.Add(row);else keep.Add(Lang.F("{0}: {1}",row.Alias.Length>0?row.Alias:row.Name,Lang.Show(why)));
             }
             if(ok.Count==0){Log(Lang.F("Unlock all: nothing can be unlocked yet. Still locked: {0}",string.Join("; ",keep)));return;}
             string text=Lang.F("Unlock {0} account(s)? Each one is flat, connected and no longer at a risk limit:\n{1}\nThis does NOT start copying; tick them again and press Start.",ok.Count,string.Join("\n",ok.Select(r=>r.Name+" — "+Lang.Show(r.Latch.Reason))));
             if(keep.Count>0)text+="\n\n"+Lang.F("Stay locked ({0}):\n{1}",keep.Count,string.Join("\n",keep));
             if(!Confirm(text)){Log("Unlock all cancelled; nothing changed.");return;}
-            foreach(var row in ok)
-            {
-                try{SettingsStore.RemoveLatch(LatchPath,row.Name);row.Latch=new RiskLatch();row.Status="Disarmed";row.Changed();Log("Confirmed unlock: "+row.Name+"; still disarmed.");}
-                catch(Exception ex){Log("Unlock refused: "+row.Name+": "+LogExport.Detail(ex));}
-            }
+            foreach(var row in ok)Unlock(row);
             Persist();dashboard.UpdateCards();
             if(keep.Count>0)Log(Lang.F("Still locked: {0}",string.Join("; ",keep)));
         }
@@ -5273,6 +6373,8 @@ stateChanged(attached,"GUARDED PAUSE — no new entries; existing lifecycle + ne
             try
             {
                 var a=row.Account;var inst=Instrument.GetInstrument(InstrumentText(),false);
+                if(!engine.CanUnlock(row.Name))
+                    throw new InvalidOperationException("Resolve session and pending flatten before unlocking.");
                 if(inst==null||!CopierEngine.Clean(a,inst))throw new InvalidOperationException(Lang.T("Unlock requires selected instrument flat / no working orders."));
                 double raw=a.Get(AccountItem.RealizedProfitLoss,a.Denomination)+a.Get(AccountItem.UnrealizedProfitLoss,a.Denomination),equity=a.Get(AccountItem.NetLiquidation,a.Denomination);
                 if(!RiskPolicy.CanUnlock(row.Settings,raw-row.Settings.Baseline,equity,a.Connection!=null&&a.Connection.Status==ConnectionStatus.Connected))throw new InvalidOperationException(Lang.T("Current telemetry / floor / local high-water still blocks unlock."));
@@ -5282,55 +6384,78 @@ stateChanged(attached,"GUARDED PAUSE — no new entries; existing lifecycle + ne
         }
         void FlatOne(AccountRow row)
         {
-            if(row==null||row.Account==null){Log("Flat: no account.");return;}
-            if(!DashboardSafety.CanExecute("flattenSelected")){Log("REVIEW HOLD: Flat disabled.");return;}
-            if(row.Role=="Leader"){Log("Flat: the leader row is not a follower; use Flatten all or flatten it in NinjaTrader.");return;}
-            Flatten(new[]{row},ConfirmPrefs.KindFor("flatOne"));
+            if(dashboard.StartPending||row==null||row.Account==null){Log("Flat: no account.");return;}
+            if(row.Role=="Leader"){Log("Flatten the leader separately in NinjaTrader.");return;}
+            Flatten(new[]{row},ConfirmPrefs.FlatOne);
         }
-        void Flatten(AccountRow[] rows,string kind)
+        ExecutionMode CaptureMode()
+        {return engine.Attached?engine.Mode:new ExecutionMode(dashboard.DryRunBox.IsChecked==true);}
+        Account[] startFollowers=new Account[0];
+        void Flatten(AccountRow[] rows,string kind,bool managed=false)
         {
-            if(rows.Length==0){Log("No accounts in flatten scope.");return;}var inst=Instrument.GetInstrument(InstrumentText(),false);if(inst==null){Log("Flatten: exact instrument unknown.");return;}
-            var targets=rows.Where(r=>r.Account!=null).Select(r=>r.Account).Distinct().ToArray();
-            if(!ConfirmScope(kind,Lang.F("{0}{1}FLATTEN exactly {2} account(s), only {3}.\n{4}\nNew copies will be blocked BEFORE flatten requests. This cancels working orders and closes positions on that instrument. Retry/error remains visible.",DryRunPrefix(),kind==ConfirmPrefs.FlatOne?Lang.T("FLAT ONE ACCOUNT. "):"",targets.Length,inst.FullName,string.Join("\n",targets.Select(a=>a.Name))),targets))return;
-            foreach(var r in rows)if(r.Account!=null)r.UserFlattened=true;
-            engine.Flatten(targets,inst);
+            if(rows.Length==0||rows.Any(r=>r.Account==null||r.Role=="Leader")){Report("Select follower accounts to flatten.",true);return;}
+            var inst=Instrument.GetInstrument(InstrumentText(),false);
+            if(inst==null){Report("Flatten: exact instrument unknown.",true);return;}
+            var targets=rows.Select(r=>r.Account).ToArray();
+            var mode=CaptureMode();int generation=engine.SessionGeneration;
+            bool one=kind==ConfirmPrefs.FlatOne;
+            var leader=one?null:dashboard.Rows.FirstOrDefault(r=>r.Role=="Leader");
+            var active=engine.Snapshot;
+            if(active.Generation!=generation||active.Attached!=engine.Attached)return;
+            if(managed&&(!active.Attached||startFollowers.Length!=targets.Length||!startFollowers.All(targets.Contains)))
+            {Log("Flatten refused: refresh changed or ambiguous accounts.");return;}
+            bool expanded=!one&&rows.Any(r=>!dashboard.IsVisibleRow(r)||!r.Enabled||!active.Followers.Any(t=>t.Name==r.Name));
+            bool include=false;
+            askSkipped=LoadAsk(AskPath);
+            if(expanded||ConfirmPrefs.MustAsk(kind,askSkipped))
+            {
+                string question=(mode.DryRun?Lang.T("*** DRY RUN: nothing will be sent; decisions are only logged. ***")+"\n\n":"")+
+                    Lang.F("Flatten {0} on {1} accounts?",inst.FullName,targets.Length)+"\n"+string.Join("\n",targets.Select(a=>a.Name));
+                var dialog=new ConfirmationDialog(question,leader==null?null:leader.Name,true);
+                if(!Show(dialog))return;
+                include=leader!=null&&dialog.IncludeLeader.IsChecked==true;
+            }
+            if(include)targets=targets.Concat(new[]{leader.Account}).ToArray();
+            if(generation!=engine.SessionGeneration||active.Attached!=engine.Attached||targets.Any(a=>!CopierEngine.Listable(a)))return;
+            lock(Account.All)if(targets.Any(a=>!Account.All.Contains(a)||Account.All.Count(x=>x.Name==a.Name&&CopierEngine.Listable(x))!=1))
+            {Log("Flatten refused: refresh changed or ambiguous accounts.");return;}
+            if(!mode.DryRun)foreach(var r in rows)r.UserFlattened=true;
+            if(one)engine.FlattenAccount(targets[0],inst,mode);
+            else if(managed)engine.FlattenManagedFollowers(mode,include);
+            else engine.FlattenSelected(targets,inst,mode,include);
+        }
+        bool refreshQueued;
+        void QueueSnapshot()
+        {
+            if(refreshQueued)return;
+            refreshQueued=true;
+            Dispatcher.BeginInvoke(DispatcherPriority.Background,new Action(()=>{
+                refreshQueued=false;
+                if(!cleaned)ApplySnapshot();
+            }));
         }
         void OnTelemetry(AccountTelemetry t)
         {
             Dispatch(()=>
             {
                 var row=dashboard.Rows.FirstOrDefault(r=>r.Name==t.Name);if(row==null)return;
-                bool wasLocked=row.Latch.Locked;if(!engine.Attached||!row.ApplyTelemetry(t,engine.SessionGeneration))return;dashboard.UpdateCards();if(!wasLocked&&row.Latch.Locked)Persist();
+                bool wasLocked=row.Latch.Locked;if(!engine.Attached||!row.ApplyTelemetry(t,engine.SessionGeneration))return;
+                QueueSnapshot();
+                if(!wasLocked&&row.Latch.Locked)Persist();
             });
         }
-        internal static void PollCashBalances(IEnumerable<AccountRow> rows,Func<AccountRow,bool> simulation,Func<AccountRow,bool> connected,Func<AccountRow,double> readCash)
+        internal static void PollCashBalances(IEnumerable<AccountRow> rows,Func<AccountRow,bool> connected,Func<AccountRow,double> readCash)
         {
             // Display-only polling, independent of the copier's follower telemetry/version fields.
             foreach(var row in rows)
             {
                 double cash=double.NaN;
-                try {if(simulation(row)&&connected(row)){double value=readCash(row);if(RiskPolicy.Finite(value))cash=value;}}
+                try {if(connected(row)){double value=readCash(row);if(RiskPolicy.Finite(value))cash=value;}}
                 catch { /* Provider read failed: hide old cash immediately, do not change risk/follow state. */ }
                 row.CashBalance=cash;row.Changed();
             }
         }
         // Turns "mnq", "MNQZ6", "MNQ1226" into "MNQ 12-26". An explicit month is kept. Unknown text is left as typed and reported; Start still requires an exact instrument NinjaTrader knows.
-        bool IsDryRun()
-        {
-#if KINFX_SIM_TEST
-            // While attached the session's fixed mode is the truth; while stopped the box is what the NEXT Start will use (engine.DryRun still holds the last session's value).
-            return engine.Attached?engine.DryRun:(dashboard.DryRunBox!=null&&dashboard.DryRunBox.IsChecked==true);
-#else
-            return false;
-#endif
-        }
-        string DryRunPrefix()
-        {
-#if KINFX_SIM_TEST
-            if(IsDryRun())return Lang.T("*** DRY RUN: nothing will be sent; decisions are only logged. ***")+"\n\n";
-#endif
-            return "";
-        }
         string InstrumentText(){var exact=ContractRoll.Normalize(dashboard.InstrumentBox.Text,DateTime.Now);return exact??dashboard.InstrumentBox.Text.Trim();}
         void NormalizeInstrumentBox()
         {
@@ -5373,15 +6498,10 @@ stateChanged(attached,"GUARDED PAUSE — no new entries; existing lifecycle + ne
         // Names of the accounts the dashboard WOULD list right now (same filter as Refresh). Read-only: touches no account state.
         string[] CurrentAccountNames()
         {
-            Account[] accounts;lock(Account.All)accounts=Account.All.Where(a=>dashboard.ShowLive.IsChecked==true||CopierEngine.Listable(a)).ToArray();
+            Account[] accounts;lock(Account.All)accounts=Account.All.Where(a=>CopierEngine.Listable(a)).ToArray();
             return accounts.Select(a=>a.Name).ToArray();
         }
-        bool EditingNow()
-        {
-            if(dashboard.AccountGrid.IsKeyboardFocusWithin&&!dashboard.AccountGrid.IsReadOnly&&System.Windows.Input.Keyboard.FocusedElement is TextBox)return true;
-            if(dashboard.RiskGrid.IsKeyboardFocusWithin&&!dashboard.RiskGrid.IsReadOnly&&System.Windows.Input.Keyboard.FocusedElement is TextBox)return true;
-            return false;
-        }
+        bool EditingNow(){return modal||dashboard.StartPending||dashboard.Rows.Any(r=>r.HasDraftError);}
         void SyncAccounts()
         {
             var diff=AccountSync.Diff(syncNames,CurrentAccountNames());
@@ -5419,6 +6539,8 @@ stateChanged(attached,"GUARDED PAUSE — no new entries; existing lifecycle + ne
                     if(readOk)qty=platformQty;
                 }
                 row.Observe(instrumentName,connected,contracts,readOk,qty,hasAvg,avg,now);
+                var managed=engine.Snapshot.Followers.FirstOrDefault(t=>t.Name==row.Name);
+                if(managed!=null&&row.ObservedSnap!=null)row.ObservedSnap.PlannedQuantity=managed.Owned;
             }
             foreach(var row in dashboard.Rows)
             {
@@ -5435,10 +6557,10 @@ stateChanged(attached,"GUARDED PAUSE — no new entries; existing lifecycle + ne
         void Tick()
         {
             try{SyncAccounts();}catch(Exception ex){Log("Account sync error: "+LogExport.Detail(ex));}
-            if(engine.Attached)engine.Poll();
+            if(engine.Attached||engine.PendingFlatten)engine.Poll();
+            ApplySnapshot(false);
             PollCashBalances(dashboard.Rows,
                 r=>r.Account!=null&&CopierEngine.Listable(r.Account),
-                r=>r.Account.Connection!=null&&r.Account.Connection.Status==ConnectionStatus.Connected,
                 r=>{var a=r.Account;r.Currency=a.Denomination.ToString();return a.Get(AccountItem.CashValue,a.Denomination);});
             {
                 // Qty must show the real signed position for every row this loop owns (the leader, un-ticked accounts, and every account before Start); the engine only publishes ticked followers.
@@ -5454,22 +6576,19 @@ stateChanged(attached,"GUARDED PAUSE — no new entries; existing lifecycle + ne
                 RefreshPositionConsistencySafe();
                 dashboard.UpdateCards();
             }
-            if(engine.Attached && ++persistTicks>=30){persistTicks=0;Persist();}
-            dashboard.ShowResume(engine.CanResume);
-            if(engine.Attached){try{RefollowClosed(true);}catch(Exception ex){Log("Auto re-follow error: "+LogExport.Detail(ex));}}
-            {var lr=dashboard.Rows.FirstOrDefault(r=>r.Role=="Leader");int lp=lr==null?0:lr.Position;dashboard.ShowRefollow(engine.Attached?dashboard.Rows.Count(r=>r.Role!="Leader"&&Refollow.Eligible(r.ExitClosed,r.Enabled||r.FollowPending,r.Latch.Locked,r.Paused,r.Connection=="Connected",r.Position)):0);}
+            if(engine.Attached&&!engine.DryRun&&++persistTicks>=30){persistTicks=0;Persist();}
             string day=RiskPolicy.TradingDay(DateTime.UtcNow,zone,resetHour);
             if(lastDay.Length==0){lastDay=day;return;}if(day!=lastDay){lastDay=day;if(boundaryMode==BoundaryMode.Notify)Log("Trading-day boundary "+zone+" "+resetHour+":00 (DST aware). Notice only: entries NOT paused. Baseline / latch NOT auto-reset.");else{engine.GuardedPause();Log("Trading-day boundary "+zone+" "+resetHour+":00 (DST aware). New entries paused. Baseline / latch NOT auto-reset. Confirm new baseline and unlock while flat.");}Persist();}
         }
         public bool CanClose() {try{return engine.CanClose();}catch{return false;}}
         protected override string GetHeaderPart(string variable) {return "Dashboard";}
-        protected override void Save(XElement element) {element.Add(Export());Persist();}
+        protected override void Save(XElement element) {string error;if(TryCommitAndPersist(out error))element.Add(Export());else Log(error);}
         protected override void Restore(XElement element)
         {
             try{var x=element.Element("KINFX");if(x==null)return;string id=(string)x.Attribute("id");Guid g;if(Guid.TryParseExact(id,"N",out g))instanceId=id;ApplyXml(x);
                 // Disk latch is newer than workspace in many restart scenarios. Merge locks conservatively.
                 if(File.Exists(SettingsPath))foreach(var disk in SettingsStore.FromXml(XElement.Load(SettingsPath)))if(disk.Latch.Locked){SavedAccount item;if(saved.TryGetValue(disk.Name,out item))item.Latch=disk.Latch;else saved[disk.Name]=disk;}
-                dashboard.Rows.Clear();Refresh();}
+                dashboard.Rows.Clear();ShowSettings();Refresh();}
             catch(Exception ex){settingsCorrupt=true;Log("Restore failed — Start blocked: "+LogExport.Reason(ex));}
         }
         public override void Cleanup() {if(cleaned)return;timer.Stop();closing=true;Persist();engine.Dispose();FlushDailyFile();cleaned=true;base.Cleanup();}

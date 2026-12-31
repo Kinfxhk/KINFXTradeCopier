@@ -1,11 +1,11 @@
-name: Synthetic bug or failed safety assertion
+name: V2 bug or unexpected behavior
 description: Report a reproducible failure without private account data
 title: "[bug] "
 labels: [bug]
 body:
   - type: markdown
     attributes:
-      value: "Trading is disabled. Do not attach tokens, account IDs or raw brokerage logs."
+      value: "Please reproduce with synthetic data or Dry Run. Do not attach tokens, account IDs or raw brokerage logs."
   - type: input
     id: revision
     attributes:
@@ -33,15 +33,17 @@ body:
     attributes:
       label: Evidence scope
       options:
-        - Portable packaging / hold check
+        - Portable packaging
         - Pure Python SPEC (not engine)
         - Framework-only fake engine / policy
         - NT8 compile-only
+        - WPF / language / DPI
+        - NinjaTrader session / reconciliation
         - Untested scenario / design question
   - type: checkboxes
     id: safety
     attributes:
       label: Safety
       options:
-        - label: "I removed private data and did not execute real/Sim/Playback account orders."
+        - label: "I removed private data and described the execution mode."
           required: true

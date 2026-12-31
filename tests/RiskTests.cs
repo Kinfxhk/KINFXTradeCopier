@@ -1,9 +1,13 @@
 using System;
+using System.Linq;
 using NinjaTrader.NinjaScript.AddOns.Kinfx;
 class RiskTests {
  static int Main(string[] args) {
-  try { XmlDoubleRoundtripIsExact(); XmlDoubleRejectsGroupingCommas(); XmlBaselinePreservesSignedZeroAndIntent(); Console.WriteLine("PASS exact XML numeric persistence"); Eq(false,DashboardSafety.CanExecute("start")); Eq(false,DashboardSafety.CanExecute("flattenSelected")); Eq(false,DashboardSafety.CanExecute("flattenAll")); Eq(false,DashboardSafety.CanExecute("batch")); Eq(true,DashboardSafety.CanExecute("refresh")); BulkAmount(); Console.WriteLine("PASS bulk amount grammar"); SettingsWarnings(); Console.WriteLine("PASS settings warnings"); WorkerRetention(); Console.WriteLine("PASS worker retains accepted work and reports rejection"); DivergencePolicy(); Console.WriteLine("PASS divergence reaction setting"); Quantity(); Console.WriteLine("PASS quantity"); AccountSyncDiff(); Console.WriteLine("PASS account sync diff"); ContractRollQuarterly(); Console.WriteLine("PASS contract roll"); ContractInputNormalize(); Console.WriteLine("PASS contract input"); AccountSyncDecision(); Console.WriteLine("PASS account sync decision"); HeaderTextMatchesBuild(); Console.WriteLine("PASS header text matches build"); LangEveryKeyHasThreeTranslations(); Console.WriteLine("PASS language table: every sentence has zh/ja/ko with matching placeholders"); LangSelection(); Console.WriteLine("PASS language selection"); LangUnknownTextFallsBackToEnglish(); Console.WriteLine("PASS unknown text falls back to English"); LangTemplateRefill(); Console.WriteLine("PASS templates refill and composite messages translate"); LangDoesNotChangeEnglishDecisions(); Console.WriteLine("PASS language never changes English decisions"); LangNoCantoneseInChinese(); Console.WriteLine("PASS zh is written Chinese, not Cantonese colloquial"); PositionConsistencyRules(); Console.WriteLine("PASS position consistency rules"); PositionConsistencyUnknownData(); Console.WriteLine("PASS position consistency unknown data"); PositionConsistencyGraceAndReconnect(); Console.WriteLine("PASS position consistency grace"); PositionConsistencyDisplayPrefs(); Console.WriteLine("PASS position consistency display prefs"); DefaultLeaderChoice(); Console.WriteLine("PASS default leader choice"); AllowFileLineParsing(); ConfirmPrefsDefaultsAskEverything(); ConfirmPrefsRoundTripAndUnknownLines(); ConfirmPrefsRiskWarningIsNeverSkipped();ConfirmPrefsKindFollowsTheButtonNotTheRowCount();ColumnPrefsRoundTripAndSafetyColumnsNeverHidden();MissingColumnsFileUsesDefaults(); Console.WriteLine("PASS allow file line parsing"); StartSummaryListsLeaderRatioAndExpectedQuantity(); Console.WriteLine("PASS start summary"); RvDraftNeverPublishesNonFiniteOrOutOfRange(); Console.WriteLine("PASS RvDraftNeverPublishesNonFiniteOrOutOfRange"); RvDraftMinusZeroAndStrictFields(); Console.WriteLine("PASS RvDraftMinusZeroAndStrictFields"); RvDraftCultureIndependent(); Console.WriteLine("PASS RvDraftCultureIndependent"); RvDraftBuildAfterLoadWithInvalidRawStillRefuses(); Console.WriteLine("PASS RvDraftBuildAfterLoadWithInvalidRawStillRefuses"); RvDraftLoadedInvalidPresetCannotBuild(); Console.WriteLine("PASS RvDraftLoadedInvalidPresetCannotBuild"); Risk(); Console.WriteLine("PASS risk latch / exits / finite / DST"); Persistence(); Console.WriteLine("PASS XML atomic roundtrip"); Worker(); Console.WriteLine("PASS serial reentrancy + ownership"); Ledger(); Console.WriteLine("PASS lifecycle decisions / dedupe / reservation"); Presets(); Console.WriteLine("PASS sourced editable presets"); ChangePolicy(); Console.WriteLine("PASS locked reductions / partial exit totals"); DurableLock(); Console.WriteLine("PASS durable global latches / unlock recheck / advisory"); return 0; }
-  catch(Exception ex) { Console.WriteLine("FAIL "+ex.Message); return 1; }
+  var cases=typeof(RiskTests).GetMethods(System.Reflection.BindingFlags.NonPublic|System.Reflection.BindingFlags.Static)
+    .Where(m=>m.ReturnType==typeof(void)&&m.GetParameters().Length==0&&!m.Name.StartsWith("<")).ToArray();
+  if(cases.Length==0)return 3;
+  foreach(var test in cases)try{test.Invoke(null,null);}catch(Exception ex){Console.WriteLine("FAIL "+test.Name+" "+ex.InnerException);return 1;}
+  return 0;
  }
  static void Eq(object want,object got) { if(want==null||got==null){ if(want!=got) throw new Exception("expected "+(want??"<null>")+" got "+(got??"<null>")); return; } if(!want.Equals(got)) throw new Exception("expected "+want+" got "+got); }
  // Issue #5: exercise the actual persistence methods, not a second serializer.
@@ -23,7 +27,7 @@ class RiskTests {
    if(field.FieldType!=typeof(double))continue;
    foreach(string value in new[]{"0,125","1,000","1,2,3"}) {
     var xml=SettingsStore.ToXml(new[]{new SavedAccount{Name="Synthetic grammar"}},"MES 12-26","UTC",0);
-    xml.Element("Account").SetAttributeValue(field.Name,value);
+    xml.Element("Account").Elements().Single(e=>e.Attribute(field.Name)!=null).SetAttributeValue(field.Name,value);
     bool refused=false;try{SettingsStore.FromXml(xml);}catch(FormatException){refused=true;}
     Eq(true,refused);
    }
@@ -55,7 +59,7 @@ class RiskTests {
   var initial=new RiskSettings{Baseline=BitConverter.Int64BitsToDouble(long.MinValue)};var draft=new RiskSettingsDraft(initial);
   Eq(true,draft.Set("Target","0.12345678901234566"));Eq(false,draft.Set("Floor","-1"));Eq(false,draft.Set("Consistency","101"));
   Eq(0.0,initial.Target);Eq(true,draft.HasErrors);Eq(true,draft.Set("Floor","0"));Eq(true,draft.Set("Consistency","100"));
-  var result=draft.Build(false);Eq(BitConverter.DoubleToInt64Bits(0.12345678901234566),BitConverter.DoubleToInt64Bits(result.Target));Eq(long.MinValue,BitConverter.DoubleToInt64Bits(result.Baseline));Eq(true,result.BaselineSet);
+  var result=draft.Build(false);Eq(BitConverter.DoubleToInt64Bits(0.12345678901234566),BitConverter.DoubleToInt64Bits(result.Target));Eq(long.MinValue,BitConverter.DoubleToInt64Bits(result.Baseline));Eq(false,result.BaselineSet);
   result.Target=99;Eq(0.12345678901234566,draft.Settings.Target);
   bool refused=false;try{draft.Build(true);}catch(ArgumentException){refused=true;}Eq(true,refused);
   Eq(true,draft.Set("HighWater","100"));Eq(true,draft.Set("TrailDistance","10"));Eq(true,draft.Build(true).LocalTrail);
@@ -87,7 +91,8 @@ class RiskTests {
   Eq(true,SettingsAdvice.For(tiny,"Follower",2).Contains("0 lots"));
   Eq(true,SettingsAdvice.For(tiny,"Follower",5).Equals(""));
   var cap=new RiskSettings{Ratio=3,Target=1000,Loss=500,MaxContracts=4};
-  Eq(true,SettingsAdvice.For(cap,"Follower",2).Contains("skipped, not reduced")); // review 5: the order is skipped whole, never reduced to Max
+  Eq(true,SettingsAdvice.For(cap,"Follower",2).Contains("Clamped"));
+  cap.CapBehavior="Skip";Eq(true,SettingsAdvice.For(cap,"Follower",2).Contains("skipped"));
   Eq(true,SettingsAdvice.For(new RiskSettings{Ratio=double.NaN,Target=1,Loss=1,MaxContracts=4},"Follower",2).Contains("Ratio"));
   Eq("",SettingsAdvice.For(null,"Follower",2));
   // leader rows never get follower advice
@@ -125,24 +130,10 @@ class RiskTests {
  // This is a setting only: the engine has no automatic flatten, and Flatten stays disabled in this alpha.
  static void DivergencePolicy() {
   var s=new RiskSettings();
-  Eq("Notify",s.OnDivergence);
-  Eq(true,s.Valid());
-  s.OnDivergence="FlattenOnce";Eq(true,s.Valid());
-  s.OnDivergence="Notify";Eq(true,s.Valid());
-  foreach(string bad in new[]{"","flatten","FlattenTwice","Retry",null,"Notify "}) { s.OnDivergence=bad; Eq(false,s.Valid()); }
-  Eq(true,DivergenceChoice.IsValid("Notify")); Eq(true,DivergenceChoice.IsValid("FlattenOnce")); Eq(false,DivergenceChoice.IsValid("x"));
-  // XML roundtrip keeps the choice per account, and an old file without the attribute loads as Notify.
-  var rows=new System.Collections.Generic.List<SavedAccount>();
-  var a=new SavedAccount{Name="A"};a.Settings.OnDivergence="FlattenOnce";var b=new SavedAccount{Name="B"};rows.Add(a);rows.Add(b);
-  var xml=SettingsStore.ToXml(rows,"MES 12-26","UTC",0);
-  var back=SettingsStore.FromXml(xml);
-  Eq("FlattenOnce",back[0].Settings.OnDivergence);Eq("Notify",back[1].Settings.OnDivergence);
-  foreach(var el in xml.Elements("Account")) { var at=el.Attribute("OnDivergence"); if(at!=null) at.Remove(); }
-  var old=SettingsStore.FromXml(xml);
-  Eq("Notify",old[0].Settings.OnDivergence);Eq("Notify",old[1].Settings.OnDivergence);
-  // a corrupted value on disk must not silently become a flatten
-  var bad2=SettingsStore.ToXml(rows,"MES 12-26","UTC",0);
-  foreach(var el2 in bad2.Elements("Account")){el2.SetAttributeValue("OnDivergence","Retry");break;}
+  Eq("LockNotify",s.OnDivergence);Eq(true,s.Valid());
+  foreach(string bad in new[]{"","Notify","FlattenOnce","Retry",null}) {s.OnDivergence=bad;Eq(false,s.Valid());}
+  var bad2=SettingsStore.ToXml(new[]{new SavedAccount{Name="A"}},"MES 12-26","UTC",0);
+  bad2.Element("Account").Element("Copy").SetAttributeValue("OnDivergence","Retry");
   bool refused=false; try{ SettingsStore.FromXml(bad2); }catch(Exception){ refused=true; }
   Eq(true,refused);
  }
@@ -166,7 +157,7 @@ class RiskTests {
   var record = new SavedAccount { Name="Sim<&>", Settings=new RiskSettings {Target=100,Loss=75,CopyAtm=false, Baseline=7, BaselineSet=true}, Latch=new RiskLatch {Locked=true,Reason="Target hit"} };
   var x=SettingsStore.ToXml(new[]{record},"MES 12-26","Central Standard Time",17);
   var back=SettingsStore.FromXml(x)[0]; Eq(record.Name,back.Name); Eq(true,back.Latch.Locked); Eq(100.0,back.Settings.Target); Eq(7.0,back.Settings.Baseline);Eq(75.0,back.Settings.Loss);Eq(false,back.Settings.CopyAtm);
-  x.Element("Account").Attribute("CopyAtm").Remove();Eq(true,SettingsStore.FromXml(x)[0].Settings.CopyAtm);
+  Eq(false,SettingsStore.FromXml(x)[0].Settings.CopyAtm);
   string p=System.IO.Path.Combine(Environment.GetEnvironmentVariable("TMPDIR"),"kinfx-settings-test.xml");
   SettingsStore.AtomicSave(p,x); SettingsStore.AtomicSave(p,x); Eq(1,SettingsStore.FromXml(System.Xml.Linq.XElement.Load(p)).Count); System.IO.File.Delete(p);
   var map=new OcoMap(); Eq(map.Get("a","bracket"),map.Get("a","bracket")); Eq(false,map.Get("a","bracket").Equals(map.Get("b","bracket")));
@@ -188,7 +179,7 @@ class RiskTests {
   var p=PresetCatalog.All.Find(x=>x.Firm=="Lucid" && x.Plan=="Pro" && x.Size=="50K");
   var s=p.Apply(new RiskSettings(),"MES",false); Eq(0.0,s.Loss); Eq(40,s.MaxContracts); Eq(0.0,s.Floor);
   Eq(1200.0,p.Apply(new RiskSettings(),"ES",true).Loss);
-  Eq(1,p.Apply(new RiskSettings(),"CL",false).MaxContracts);
+  Eq(10,p.Apply(new RiskSettings(),"CL",false).MaxContracts);
   Eq(0.0,PresetCatalog.All.Find(x=>x.Firm=="Tradeify"&&x.Plan=="→ Select Daily"&&x.Size=="50K").Apply(new RiskSettings(),"ES",false).Loss);
   Eq(false,PresetCatalog.All.Exists(x=>x.Plan.Contains("停售")));
   Eq(250.0,PresetCatalog.All.Find(x=>x.Firm=="Tradeify"&&x.Plan=="Growth"&&x.Size=="50K").Apply(new RiskSettings {Target=250},"MES",false).Target);
@@ -293,12 +284,6 @@ class RiskTests {
   Eq(AccountSyncAction.Notify,AccountSync.Decide(added,true,true));             // copying wins over editing
   Eq(AccountSyncAction.None,AccountSync.Decide(null,false,false));              // no diff -> nothing, never throws
  }
- // KINFX_SIM_TEST build only (run by `offline.py puresim`).
- static void SimTestDashboardCommandsOpenButNothingElse() {
-  foreach(string command in new[]{"start","flattenSelected","flattenAll","batch","refresh"})
-   if(!DashboardSafety.CanExecute(command))throw new Exception("SIM TEST build must allow "+command);
- }
-
  // ---- Added after independent review of PR #21 (reviewer-written regression cases).
  static void RvDraftNeverPublishesNonFiniteOrOutOfRange(){
   foreach(var f in typeof(RiskSettings).GetFields()){
@@ -339,30 +324,6 @@ class RiskTests {
   Eq(false,d.HasErrors);bool refused=false;try{d.Build(false);}catch(ArgumentException){refused=true;}Eq(true,refused);
  }
 
- static void HeaderTextMatchesBuild() {
-#if KINFX_SIM_TEST
-  Eq(true,DashboardSafety.CanExecute("start"));Eq(true,DashboardSafety.CanExecute("flattenAll"));Eq(true,DashboardSafety.CanExecute("batch"));
-  Eq(true,DashboardSafety.HeaderText.Contains("SIM TEST"));
-  Eq(false,DashboardSafety.HeaderText.Contains("DISABLED"));
-  Eq(true,DashboardSafety.StartTip.Contains("risk warning"));Eq(true,DashboardSafety.ListAllAccounts);
-  Eq(false,DashboardSafety.LogNote.Contains("REVIEW HOLD"));
-  Eq(true,DashboardSafety.LogNote.Contains("Orders ARE sent"));
-#else
-  Eq(false,DashboardSafety.CanExecute("start"));Eq(false,DashboardSafety.CanExecute("flattenSelected"));Eq(false,DashboardSafety.CanExecute("flattenAll"));Eq(false,DashboardSafety.CanExecute("batch"));
-  Eq("REVIEW HOLD · TRADING DISABLED",DashboardSafety.HeaderText);
-  Eq("REVIEW HOLD: copying unavailable until engine safety issues are fixed",DashboardSafety.StartTip);Eq(false,DashboardSafety.ListAllAccounts);
-  Eq(true,DashboardSafety.LogNote.StartsWith("REVIEW HOLD"));
-#endif
- }
- static void AllowFileLineParsing() {
-  string n,a;
-  Eq(true,DashboardChoices.ParseAllowLine("LFE1",out n,out a));Eq("LFE1",n);Eq("",a);
-  Eq(true,DashboardChoices.ParseAllowLine("  LFE1 = Lucid 0059  ",out n,out a));Eq("LFE1",n);Eq("Lucid 0059",a);
-  Eq(false,DashboardChoices.ParseAllowLine("# comment",out n,out a));
-  Eq(false,DashboardChoices.ParseAllowLine("   ",out n,out a));
-  Eq(false,DashboardChoices.ParseAllowLine(null,out n,out a));
-  Eq(false,DashboardChoices.ParseAllowLine("= alias only",out n,out a));
- }
  static void StartSummaryListsLeaderRatioAndExpectedQuantity() {
   var rows=new[]{
    new StartSummaryRow{Name="Lucid 0059",Ratio=1},
@@ -373,20 +334,13 @@ class RiskTests {
   Eq(true,s.Contains("MES 12-26"));
   Eq(true,s.Contains("Lucid 0059  ratio 1  → 2 lots when the leader trades 2"));
   Eq(true,s.Contains("Tradeify 7695  ratio 0.5  → 1 lot when the leader trades 2"));
-  Eq(true,s.Contains("Sim102  ratio 0.3  → 0 lots when the leader trades 2 (would NOT copy)"));
+  Eq(true,s.Contains("Sim102  ratio 0.3  → 0 lots when the leader trades 2 — Ratio rounds to 0 lots (would NOT copy)"));
   Eq(false,s.Contains("DRY RUN"));
   Eq(true,DashboardChoices.StartSummary("Sim101","MES 12-26",2,rows,true).StartsWith("*** DRY RUN"));
   // never claims more than it knows
   Eq(true,DashboardChoices.StartSummary("L","I",1,new StartSummaryRow[0],false).Contains("No followers"));
   Eq(true,DashboardChoices.StartSummary(null,null,1,null,false).Contains("No followers"));
   Eq(true,DashboardChoices.StartSummary("L","I",1,new[]{new StartSummaryRow{Name="X",Ratio=double.NaN}},false).Contains("ratio invalid"));
- }
- static void DefaultLeaderChoice() {
-  Eq("Sim101",DashboardChoices.DefaultLeader(new[]{"Backtest","Sim101","Zed"}));
-  Eq("Backtest",DashboardChoices.DefaultLeader(new[]{"Backtest","Zed"}));
-  Eq(null,DashboardChoices.DefaultLeader(new string[0]));
-  Eq(null,DashboardChoices.DefaultLeader(null));
-  Eq("sim101",DashboardChoices.DefaultLeader(new[]{"sim101"}));
  }
 // Language table tests: appended to RiskTests (pure region only: Lang has no NinjaTrader or WPF dependency).
  static void LangEveryKeyHasThreeTranslations() {
@@ -429,13 +383,13 @@ class RiskTests {
  }
  static void LangTemplateRefill() {
   Lang.Set("zh");
-  string s=Lang.F("Armed explicitly: {0} simulation follower(s).",2);
-  if(s.IndexOf("2",StringComparison.Ordinal)<0||s==("Armed explicitly: 2 simulation follower(s).")) throw new Exception("template not translated/refilled: "+s);
+  string s=Lang.F("Armed explicitly: {0} follower(s).",2);
+  if(s.IndexOf("2",StringComparison.Ordinal)<0||s==("Armed explicitly: 2 follower(s).")) throw new Exception("template not translated/refilled: "+s);
   // A message built in English (as the engine stores it) is translated back through its template.
-  string built="Armed explicitly: 3 simulation follower(s).";
+  string built="Armed explicitly: 3 follower(s).";
   string shown=Lang.Show(built,"zh");
   if(shown==built||shown.IndexOf("3",StringComparison.Ordinal)<0) throw new Exception("composite not translated: "+shown);
-  Eq(Lang.F("Armed explicitly: {0} simulation follower(s).",3),shown);
+  Eq(Lang.F("Armed explicitly: {0} follower(s).",3),shown);
   // Nested: a dynamic part that is itself a known sentence is translated too.
   string nested=Lang.Show("Start refused: Already managing a session. Stop while flat first.","ja");
   if(nested.IndexOf("Already managing",StringComparison.Ordinal)>=0) throw new Exception("nested part not translated: "+nested);
@@ -446,11 +400,6 @@ class RiskTests {
   // The English build text that other tests and the engine's decisions compare against must never depend on the picked language.
   foreach(var code in Lang.Codes) {
    Lang.Set(code);
-#if KINFX_SIM_TEST
-   Eq(true,DashboardSafety.HeaderText.Contains("SIM TEST"));
-#else
-   Eq("REVIEW HOLD · TRADING DISABLED",DashboardSafety.HeaderText);
-#endif
    Eq(true,SettingsAdvice.For(new RiskSettings(){Ratio=0},"Follower",2).Length>0);
    Eq("Off",new RiskSettings().Consistency<=0?"Off":"x");
   }
@@ -463,16 +412,16 @@ class RiskTests {
  // Confirmation windows: every kind is asked by default; the user may turn single kinds off; a risk warning (account not confirmed simulated) can never be turned off.
  static void ConfirmPrefsDefaultsAskEverything() {
   var none=ConfirmPrefs.Parse(null);
-  foreach(var k in ConfirmPrefs.Kinds) Eq(true,ConfirmPrefs.MustAsk(k,none,false));
-  Eq(3,ConfirmPrefs.Kinds.Length);
+  foreach(var k in ConfirmPrefs.Kinds) Eq(true,ConfirmPrefs.MustAsk(k,none));
+  Eq(4,ConfirmPrefs.Kinds.Length);
   // Unlock is the only explicit unlock path and can never be skipped.
-  Eq(true,ConfirmPrefs.MustAsk("unlock",ConfirmPrefs.Parse(new[]{"skip=unlock"}),false));
-  Eq(true,ConfirmPrefs.MustAsk("somethingElse",ConfirmPrefs.Parse(new[]{"skip=somethingElse"}),false));
+  Eq(true,ConfirmPrefs.MustAsk("unlock",ConfirmPrefs.Parse(new[]{"skip=unlock"})));
+  Eq(true,ConfirmPrefs.MustAsk("somethingElse",ConfirmPrefs.Parse(new[]{"skip=somethingElse"})));
  }
  static void ConfirmPrefsRoundTripAndUnknownLines() {
   var s=ConfirmPrefs.Parse(new[]{"# comment","skip=start"," skip = flatOne ","skip=bogus","ask=flatten","","garbage"});
-  Eq(false,ConfirmPrefs.MustAsk("start",s,false));Eq(false,ConfirmPrefs.MustAsk("flatOne",s,false));
-  Eq(true,ConfirmPrefs.MustAsk("flatten",s,false));Eq(true,ConfirmPrefs.MustAsk("unlock",s,false));
+  Eq(false,ConfirmPrefs.MustAsk("start",s));Eq(false,ConfirmPrefs.MustAsk("flatOne",s));
+  Eq(true,ConfirmPrefs.MustAsk("flatten",s));Eq(true,ConfirmPrefs.MustAsk("unlock",s));
   Eq(false,s.Contains("bogus"));
   var again=ConfirmPrefs.Parse(ConfirmPrefs.Serialize(s));
   Eq(2,again.Count);Eq(true,again.Contains("start")&&again.Contains("flatOne"));
@@ -481,12 +430,12 @@ class RiskTests {
  static void ConfirmPrefsKindFollowsTheButtonNotTheRowCount() {
   Eq("flatOne",ConfirmPrefs.KindFor("flatOne"));
   Eq("flatten",ConfirmPrefs.KindFor("flattenSelected"));
-  Eq("flatten",ConfirmPrefs.KindFor("flattenAll"));
+  Eq("flatten",ConfirmPrefs.KindFor("flattenManaged"));
   Eq("start",ConfirmPrefs.KindFor("start"));
   var onlyRowOff=ConfirmPrefs.Parse(new[]{"skip=flatOne"});
-  Eq(true,ConfirmPrefs.MustAsk(ConfirmPrefs.KindFor("flattenSelected"),onlyRowOff,false));
-  Eq("Flat (row)",ConfirmPrefs.Label("flatOne"));Eq("Flatten selected / all",ConfirmPrefs.Label("flatten"));Eq("Start",ConfirmPrefs.Label("start"));
-  Eq(false,Lang.Show("Confirmation turned off: Flat (row) (risk warnings and Unlock are still always asked)","zh").StartsWith("Confirmation"));
+  Eq(true,ConfirmPrefs.MustAsk(ConfirmPrefs.KindFor("flattenSelected"),onlyRowOff));
+  Eq("Flat (row)",ConfirmPrefs.Label("flatOne"));Eq("Flatten selected / managed",ConfirmPrefs.Label("flatten"));Eq("Start",ConfirmPrefs.Label("start"));
+  Eq(false,Lang.Show("Confirmation turned off: Flat (row) (Unlock still requires confirmation)","zh").StartsWith("Confirmation"));
   Eq(false,Lang.Show("Confirmation skipped (turned off on the Settings tab): Start","zh").StartsWith("Confirmation"));
  }
  // Column prefs: hidden set round-trips; a hand-edited file can never hide a safety column; garbage lines are ignored.
@@ -529,11 +478,6 @@ class RiskTests {
   Eq(true,ColumnPrefs.Load(present).SetEquals(want));
   System.IO.File.Delete(present);
  }
- static void ConfirmPrefsRiskWarningIsNeverSkipped() {
-  var all=ConfirmPrefs.Parse(new[]{"skip=start","skip=flatOne","skip=flatten","skip=unlock"});
-  Eq(3,all.Count);
-  foreach(var k in ConfirmPrefs.Kinds){Eq(false,ConfirmPrefs.MustAsk(k,all,false));Eq(true,ConfirmPrefs.MustAsk(k,all,true));}
- }
 // ---- WP1 pure tests (instrument / roll) go here ----
 static void ContractRollTableDriven() {
   // The known CME rollover dates (NinjaTrader 8.1.8.3) decide the front contract, not the 1st of the expiry month.
@@ -562,7 +506,7 @@ static void ContractRollEstimatedFallback() {
   Eq(false,InstrumentCatalog.IsEstimated("GC",after));
 }
 static void NtVersionNotice() {
-  Eq("",NtVersion.Notice("8.1.8.3"));
+  Eq("",NtVersion.Notice("8.1.9.3"));
   Eq("",NtVersion.Notice(""));
   Eq("",NtVersion.Notice(null));
   Eq(true,NtVersion.Notice("8.1.8.2").Contains("not the tested version"));
@@ -640,7 +584,7 @@ static void RefollowAndBoundaryRules() {
  Eq(false,Refollow.Auto(true,true,true,false,false,false,true,0,0));   // review 5: a hand Flat is never auto re-followed
  Eq(true,Refollow.Eligible(true,false,false,false,true,0));            // ... the manual button still offers it (with a confirmation)
  Eq("pause",BoundaryMode.Parse(null));Eq("pause",BoundaryMode.Parse(""));Eq("pause",BoundaryMode.Parse("x"));Eq("notify",BoundaryMode.Parse("notify"));
- Eq(false,new RiskSettings().AutoRefollow);
+ Eq(true,new RiskSettings().AutoRefollow);
  var x=SettingsStore.ToXml(new[]{new SavedAccount{Name="A",Settings=new RiskSettings{AutoRefollow=true}}},"MES 12-26","Central Standard Time",17);
  Eq(true,SettingsStore.FromXml(x)[0].Settings.AutoRefollow);
 }
@@ -659,10 +603,10 @@ static void AutoRefollowGateWaitsForEntries() {
 }
 static void NotifyPrefsAndDecide() {
  // Off until an address is entered; defaults lock/error/limit/disconnect once it is.
- var d=NotifyPrefs.Defaults();Eq(false,d.Enabled);d.To="me@example.com";Eq(true,d.Enabled);Eq(false,d.On.Contains(NotifyPrefs.Boundary));
+ var d=NotifyPrefs.Defaults();Eq(false,d.Enabled);d.To="me@example.com";Eq(false,d.Enabled);d.EmailEnabled=true;Eq(true,d.Enabled);Eq(false,d.On.Contains(NotifyPrefs.Boundary));
  foreach(var bad in new[]{"","  ","me","me@","@x.com","a@b","a@b.","a b@c.com","a@b.com,c@d.com","a@@b.com","a@b.com\nBcc: x@y.com"})Eq(false,NotifyPrefs.IsAddress(bad));
  Eq(true,NotifyPrefs.IsAddress("trader.one+kinfx@mail.example.co"));
- var p=NotifyPrefs.Parse(new[]{"# c","to=me@example.com","on=lock","on=boundary","on=bogus","junk"});
+ var p=NotifyPrefs.Parse(new[]{"# c","email=1","to=me@example.com","on=lock","on=boundary","on=bogus","junk"});
  Eq("me@example.com",p.To);Eq(2,p.On.Count);Eq(true,p.On.Contains("lock")&&p.On.Contains("boundary"));
  var r=NotifyPrefs.Parse(NotifyPrefs.Serialize(p));Eq(p.To,r.To);Eq(true,r.On.SetEquals(p.On));
  var none=NotifyPrefs.Parse(new[]{"to=me@example.com","none="});Eq(0,none.On.Count);Eq(false,none.Enabled);
@@ -683,7 +627,7 @@ static void NotifyPrefsAndDecide() {
  Eq(null,NotifyPrefs.KindOf(L("Settings saved; startup stays disarmed.")));
  Eq(null,NotifyPrefs.KindOf(null));
  // Decide: masked, rate-limited per kind+account, summary of suppressed
- var s1=NotifyPrefs.Parse(new[]{"to=me@example.com"});var lim=new NotifyPrefs.Limiter();var t0=new DateTime(2026,10,16,10,0,0);
+ var s1=NotifyPrefs.Parse(new[]{"email=1","to=me@example.com"});var lim=new NotifyPrefs.Limiter();var t0=new DateTime(2026,10,16,10,0,0);
  var lk=L("PropSimFollower1 LOCK: Follower order rejected. Coverage not established; manual reconciliation may be required.");
  var m1=NotifyPrefs.Decide(s1,lim,lk,names,t0);
  Eq(true,m1!=null&&m1.Subject=="KINFX Trade Copier: Account locked");
@@ -734,9 +678,9 @@ static void LogClassifierRules() {
  Eq("Warn",LogClassifier.Classify("Trading-day boundary Central Standard Time 17:00 (DST aware).",names).Level);
  Eq("Warn",LogClassifier.Classify("Confirmation skipped (turned off on the Settings tab): Start",names).Level);
  Eq("Warn",LogClassifier.Classify("Settings NOT saved: boom",names).Level);
- Eq("Info",LogClassifier.Classify("Armed explicitly: 3 simulation follower(s).",names).Level);
+ Eq("Info",LogClassifier.Classify("Armed explicitly: 3 follower(s).",names).Level);
  Eq("Info",LogClassifier.Classify("Settings saved; startup stays disarmed.",names).Level);
- Eq("Session",LogClassifier.Classify("Armed explicitly: 3 simulation follower(s).",names).Category);
+ Eq("Session",LogClassifier.Classify("Armed explicitly: 3 follower(s).",names).Category);
  Eq("Session",LogClassifier.Classify("Start refused: missing leader.",names).Category);
  Eq("Settings",LogClassifier.Classify("Settings NOT saved: boom",names).Category);
  Eq("Settings",LogClassifier.Classify("Confirmed unlock: Sim101; still disarmed.",names).Category);
@@ -808,6 +752,24 @@ static void LogExportMask() {
   var roundedZero=ConsistencyEval(ConsistencySnap(1,100,true),ConsistencySnap(0,0,false,ratio:0.1));
   Eq(PositionConsistencyStatus.QtyMatch,roundedZero.Status); Eq("qty 0",roundedZero.Badge); NullDelta(roundedZero.PriceDeltaTicks);
   Eq(2,PositionConsistency.ExpectedSignedQuantity(4,0.5,10)); Eq(-3,PositionConsistency.ExpectedSignedQuantity(-3,1,10)); Eq(4,PositionConsistency.ExpectedSignedQuantity(10,1,4));
+ }
+ static void FixedModeDriftRequiresOwnedQuantity()
+ {
+  var leader=ConsistencySnap(4,100,true);
+  var follower=ConsistencySnap(6,100,true);
+  follower.Sizing=new RiskSettings{SizingMode="Fixed",FixedQuantity=3,MaxContracts=10};
+  var detached=ConsistencyEval(leader,follower);
+  Eq(PositionConsistencyStatus.Unavailable,detached.Status); Eq(PositionConsistency.ReasonNotComparable,detached.Reason);
+  NullDelta(detached.ExpectedQuantity); NullDelta(detached.QtyDelta);
+  leader.EvidenceUtc=ConsistencyNow;
+  Eq(PositionConsistency.ReasonNotComparable,ConsistencyEval(leader,follower).Reason);
+  follower.PlannedQuantity=6;
+  var attached=ConsistencyEval(leader,follower);
+  Eq(PositionConsistencyStatus.QtyMatch,attached.Status); Eq(6,attached.ExpectedQuantity);
+  follower.SignedQuantity=3;
+  leader.EvidenceUtc=ConsistencyNow.AddSeconds(-4);
+  var drift=ConsistencyEval(leader,follower);
+  Eq(PositionConsistencyStatus.QtyDiverge,drift.Status); Eq(-3,drift.QtyDelta);
  }
  static void PositionConsistencyUnknownData()
  {
@@ -914,5 +876,96 @@ static void LogExportMask() {
    Eq(true,Lang.Show("Avg drift Sim: avg +3t adverse (display only — no order)","zh").Contains("不會下單"));
   }
   finally { Lang.Set(was); }
+ }
+
+ static void StandardDefaultsAndQuickApply() {
+  var d=new CopyDefaults();var s=d.NewAccount();
+  Eq("Ratio",s.SizingMode);Eq(1.0,s.Ratio);Eq(1,s.FixedQuantity);Eq("Floor",s.RoundingMode);
+  Eq("Clamp",s.CapBehavior);Eq(10,s.MaxContracts);Eq(true,s.CopyAtm);Eq(true,s.AutoRefollow);Eq("LockNotify",s.OnDivergence);
+  d.MirrorProtectiveOrders=false;d.FixedQuantity=4;d.SizingMode="Fixed";
+  s.Alias="keep";s.HighWater=321;var applied=d.ApplyTo(s);
+  Eq("keep",applied.Alias);Eq(321.0,applied.HighWater);Eq(false,applied.CopyAtm);Eq(true,s.CopyAtm);
+  Eq(4,SizingPolicy.PlanEntry(100,applied).Quantity);
+ }
+ static void RatioFloorNearestCeilingAndDecimalPrecision() {
+  var s=new RiskSettings{Ratio=0.29,MaxContracts=50};
+  Eq(29,SizingPolicy.PlanEntry(100,s).Quantity);
+  s.Ratio=0.5;Eq(1,SizingPolicy.PlanEntry(3,s).Quantity);
+  Eq(true,SizingPolicy.PlanEntry(1,s).Reason.Length>0);
+  s.RoundingMode="Nearest";Eq(2,SizingPolicy.PlanEntry(3,s).Quantity);
+  s.Ratio=0.1;Eq(0,SizingPolicy.PlanEntry(3,s).Quantity);
+  s.RoundingMode="Ceiling";Eq(1,SizingPolicy.PlanEntry(3,s).Quantity);
+  s.RoundingMode="Bad";Eq(0,SizingPolicy.PlanEntry(3,s).Quantity);
+ }
+ static void ClampSkipAndPreviewRespectPendingExposure() {
+  var s=new RiskSettings{Ratio=2,MaxContracts=8};
+  var p=SizingPolicy.PlanEntry(3,s,3,2);Eq(3,p.Quantity);Eq(true,p.Reason.Contains("Clamped"));
+  var summary=new[]{new StartSummaryRow{Name="A",Settings=s,OwnedAbs=3,PendingEntries=2}};
+  Eq(true,DashboardChoices.StartSummary("L","MES",3,summary,false).Contains(p.Reason));
+  s.CapBehavior="Skip";Eq(0,SizingPolicy.PlanEntry(3,s,3,2).Quantity);
+  Eq(true,DashboardChoices.StartSummary("L","MES",3,summary,false).Contains("skipped"));
+  Eq(6,SizingPolicy.PlanEntry(3,s,1,1).Quantity);
+  Eq(0,SizingPolicy.PlanEntry(1,s,int.MaxValue,int.MaxValue).Quantity);
+ }
+ static void BaselineChangesOnlyOnExplicitEdit() {
+  var draft=new RiskSettingsDraft(new RiskSettings{Baseline=7});
+  draft.Set("Alias","A");draft.Set("Ratio","0.25");Eq(false,draft.Build(false).BaselineSet);
+  draft.Set("Baseline","0");Eq(true,draft.Build(false).BaselineSet);
+ }
+ static void BulkPatchPreservesIdentityHistoryAndLatch() {
+  var row=new SavedAccount{Name="A",Settings=new RiskSettings{Alias="first",BaselineSet=true,Baseline=-4,HighWater=22,Loss=111},Latch=new RiskLatch{Locked=true}};
+  var source=new RiskSettings{Alias="second",Ratio=0.5,Target=222,Loss=333,FlatOnLimit=true};
+  var patched=BulkEdit.Patch(row.Settings,source,new[]{"Ratio","Target"});
+  Eq("first",patched.Alias);Eq(-4.0,patched.Baseline);Eq(true,patched.BaselineSet);Eq(22.0,patched.HighWater);
+  Eq(0.5,patched.Ratio);Eq(222.0,patched.Target);Eq(111.0,patched.Loss);Eq(false,patched.FlatOnLimit);Eq(true,row.Latch.Locked);
+  foreach(string key in new[]{"Alias","Baseline","HighWater","BaselineSet","BestDay","TotalProfit"}){
+   bool rejected=false;try{BulkEdit.Patch(row.Settings,source,new[]{key});}catch(ArgumentException){rejected=true;}Eq(true,rejected);
+  }
+ }
+ static void V2MigrationPreservesLegacyBehaviorAndBackup() {
+  var xml=System.Xml.Linq.XElement.Parse("<KINFX version='2' instrument='MES' zone='UTC' resetHour='0'><Account name='A' MaxContracts='1' Ratio='0.5' Alias='alias' Group='one' Preset='legacy' CopyAtm='false' FlatOnLimit='true' Baseline='-17.25' BaselineSet='true' HighWater='8' locked='true' reason='Daily loss' OnDivergence='FlattenOnce'/><Account name='B' AutoRefollow='true'/></KINFX>");
+  var rows=SettingsStore.FromXml(xml);var a=rows[0];var s=a.Settings;
+  Eq(1,s.MaxContracts);Eq("Skip",s.CapBehavior);Eq("Ratio",s.SizingMode);Eq("Floor",s.RoundingMode);Eq("LockNotify",s.OnDivergence);
+  Eq(0,SizingPolicy.PlanEntry(4,s).Quantity);Eq(false,s.AutoRefollow);Eq(true,rows[1].Settings.AutoRefollow);
+  Eq(false,s.CopyAtm);Eq(true,s.FlatOnLimit);Eq("alias",s.Alias);Eq("one",s.Group);Eq("legacy",s.Preset);
+  Eq(true,s.BaselineSet);Eq(-17.25,s.Baseline);Eq(8.0,s.HighWater);Eq(true,a.Latch.Locked);Eq("Daily loss",a.Latch.Reason);
+  string path=System.IO.Path.GetFullPath("v2-migration.xml");xml.Save(path);
+  var before=System.IO.File.ReadAllBytes(path);
+  var migrated=SettingsStore.ToXml(rows,"MES","UTC",0);
+  SettingsStore.AtomicSave(path,migrated);SettingsStore.AtomicSave(path,migrated);
+  Eq(true,before.SequenceEqual(System.IO.File.ReadAllBytes(path+".v2.bak")));
+  var back=SettingsStore.FromXml(System.Xml.Linq.XElement.Load(path))[0];
+  Eq(true,back.Latch.Locked);Eq("Skip",back.Settings.CapBehavior);Eq(false,back.Settings.AutoRefollow);
+ }
+ static void V3RoundTripAndFailClosedSchemas() {
+  var d=new CopyDefaults{Ratio=0.29,FixedQuantity=3,SizingMode="Fixed",RoundingMode="Nearest"};
+  var x=SettingsStore.ToXml(new[]{new SavedAccount{Name="A",Settings=d.NewAccount()}},"MES","UTC",1,d);
+  Eq(3,(int)x.Attribute("version"));Eq("UTC",(string)x.Element("Session").Attribute("zone"));
+  foreach(string key in new[]{"Copy","Risk","State"})Eq(true,x.Element("Account").Element(key)!=null);
+  Eq("Fixed",SettingsStore.ReadDefaults(x).SizingMode);Eq(3,SettingsStore.FromXml(x)[0].Settings.FixedQuantity);
+  var bad=new System.Xml.Linq.XElement(x);bad.Add(new System.Xml.Linq.XElement(bad.Element("Account")));
+  bool rejected=false;try{SettingsStore.FromXml(bad);}catch(System.IO.InvalidDataException){rejected=true;}Eq(true,rejected);
+  var file=System.IO.Path.GetFullPath("future.xml");System.IO.File.WriteAllText(file,"<KINFX version='4'/>");
+  rejected=false;try{SettingsStore.AtomicSave(file,x);}catch(System.IO.InvalidDataException){rejected=true;}
+  Eq(true,rejected);Eq("<KINFX version='4'/>",System.IO.File.ReadAllText(file));
+ }
+ static void CommitAndPersistenceFailuresVetoStart() {
+  int writes=0;string error;
+  Eq(false,SettingsStore.TryCommitAndPersist(()=>false,()=>writes++,out error));Eq(0,writes);Eq(true,error.Length>0);
+  Eq(false,SettingsStore.TryCommitAndPersist(()=>true,()=>{throw new System.IO.IOException();},out error));Eq(true,error.Length>0);
+  Eq(true,SettingsStore.TryCommitAndPersist(()=>true,()=>writes++,out error));Eq("",error);Eq(1,writes);
+ }
+ static void StructuredAlertsCooldownAndEmailPrivacy() {
+  var d=NotifyPrefs.Defaults();Eq(false,d.EmailEnabled);Eq(false,d.SoundEnabled);
+  d.To="trader+desk@example.org";d.EmailEnabled=true;d.SoundEnabled=true;d.CooldownMinutes=2;
+  d.On.Add(NotifyPrefs.FlattenUnknown);d.On.Add(NotifyPrefs.Divergence);
+  var saved=NotifyPrefs.Parse(NotifyPrefs.Serialize(d));Eq(true,saved.Enabled);Eq(true,saved.SoundEnabled);Eq(2,saved.CooldownMinutes);
+  var line=LogClassifier.Classify(new CopierEvent{EventCode=NotifyPrefs.FlattenUnknown,AccountKey="acct",Severity="Error",Message="changed wording "+d.To});
+  Eq(NotifyPrefs.FlattenUnknown,NotifyPrefs.KindOf(line));var limiter=new NotifyPrefs.Limiter();var now=DateTime.UtcNow;
+  Eq(false,NotifyPrefs.Decide(saved,limiter,line,null,now).Body.Contains("@"));
+  Eq(null,NotifyPrefs.Decide(saved,limiter,line,null,now.AddMinutes(1)));
+  Eq(true,NotifyPrefs.Decide(saved,limiter,line,null,now.AddMinutes(2))!=null);
+  Eq(false,LogExport.Mask("one@host.net and two@test.io",new string[0]).Contains("@"));
+  Eq("resume",ConfirmPrefs.KindFor("resume"));Eq(false,ConfirmPrefs.MustAsk("resume",ConfirmPrefs.Parse(new[]{"skip=resume"})));
  }
 }

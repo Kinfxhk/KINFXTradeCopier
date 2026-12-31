@@ -1,3 +1,5 @@
+> **Archive** · This document describes an earlier revision. For V2 use the [build guide](BUILD.md), [operating guide](SAFETY-HOLD.md) and [verification matrix](TEST-MATRIX.md).
+
 # VM progress log / VM 實測進度
 
 Status: **Current integrated candidate NOT accepted for trading.** Historical real-NinjaTrader SIM transactions below belong to their stated older source hashes; the latest baseline is compilation/offline evidence only. Default trading hold remains; funded/live accounts are excluded.

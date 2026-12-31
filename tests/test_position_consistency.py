@@ -43,7 +43,9 @@ class PositionConsistencyIsolationTests(unittest.TestCase):
         self.assertNotIn("DisplayPrefs", process)
         self.assertNotIn("DisplayPrefs", submit)
         self.assertEqual(len(re.findall(r"\bengine\.Start\s*\(", self.code)), 1)
-        self.assertEqual(len(re.findall(r"\bengine\.Flatten\s*\(", self.code)), 1)
+        self.assertNotIn("engine.Flatten(", self.code)
+        for method_name in ("FlattenAccount", "FlattenSelected", "FlattenManagedFollowers"):
+            self.assertEqual(self.code.count("engine." + method_name + "("), 1)
         # Start and ResumeEntries (S1) are the only two entry switches.
         self.assertEqual(len(re.findall(r"\bentries\s*=\s*true\b", self.code)), 2)
 
@@ -56,8 +58,7 @@ class PositionConsistencyIsolationTests(unittest.TestCase):
 
     def test_safety_gates_and_strings_stay_display_only(self):
         progress = json.loads(PROGRESS.read_text(encoding="utf-8"))
-        gates = {item["id"]: item["status"] for item in progress["safety_gates"]}
-        self.assertEqual({"issue-3": "open", "issue-4": "open", "issue-7": "open", "issue-9": "open"}, gates)
+        self.assertEqual(progress["checks"]["nt8_session"]["windows_result"], "pending")
         rows = json.loads(STRINGS.read_text(encoding="utf-8"))
         disclaimer = next(row for row in rows if row["en"].startswith("Same side/qty does not mean same fill price"))
         self.assertIn("不會自動交易", disclaimer["zh"])

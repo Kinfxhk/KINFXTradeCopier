@@ -1,11 +1,23 @@
 # Security and trading safety
 
-Only the current development branch is maintained; there is no supported live-trading release. All versions in this initial alpha are **not accepted for trading**.
+## V2 execution modes
 
-Authors and contributors take no responsibility for any consequence or loss. Use is recommended for Demo / Sim only and is not recommended for live or real-money accounts. This experimental community alpha is not investment advice. This notice does not accept a build for trading, lift the default hold, or change how orders are sent.
+KINFX Trade Copier has one unrestricted build for all connected NinjaTrader 8 accounts, including Sim, Playback, Eval, Funded and Live. Check the selected accounts, contract month and execution mode before confirming any action.
 
-Do not post credentials, account numbers or unredacted brokerage/platform logs. [GitHub private vulnerability reporting is enabled](https://github.com/Kinfxhk/KINFXTradeCopier/security/advisories/new). Report sensitive concerns there rather than in public Issues. If reporting publicly, describe impact without secrets or exploit payloads.
+**Dry Run** logs the decisions the copier would make. It sends no order or flatten commands and provides no protection for existing positions. Dry Run does not change how the leader executes its own orders.
 
-Unexpected activation, hold bypass, unauthorized order dispatch, cross-account identity mixing, protection cancellation or unsafe duplicate closes are P0 safety concerns. Stop using the test build and use native platform/broker controls for actual positions. No repository setting is a broker-side kill switch.
+**With Dry Run off**, copying can submit, amend and cancel real orders. Flatten can act even when copying is stopped. Pausing entries leaves working orders and exit management active.
 
-CI runs untrusted contributions with read-only permissions, no repository secrets, no trading connection and no privileged pull_request_target workflow. Proprietary platform binaries are never uploaded. Known unsafe engine behavior is disclosed rather than hidden by packaging green checks.
+This software is experimental and provided without warranty under the [MIT License](LICENSE). You assume the risk of losses. Local controls cannot guarantee fills, protection, loss limits or compliance with account rules.
+
+## Report a safety vulnerability
+
+Treat unintended activation, orders sent during Dry Run, incorrect account selection, duplicate closes and missing or incorrectly sized protection as **P0**. If exposure is at risk, check actual positions and working orders immediately using native platform or broker controls. Contact the broker if the state is unclear.
+
+[Open a private GitHub security advisory](https://github.com/Kinfxhk/KINFXTradeCopier/security/advisories/new). Include the commit or build, NinjaTrader version, execution mode, expected and observed behavior, and a minimal sequence using synthetic account names. Keep sensitive reports out of public issues.
+
+Review even masked exports before sharing. Redact account and order identifiers, personal details, local paths, connection details and balances from logs, screenshots and clipboard text. Never include credentials, tokens or raw brokerage logs.
+
+## CI boundary
+
+Portable pull request checks have read-only repository access, no trading connection and no repository secrets. CodeQL can upload security findings. CI does not upload proprietary NinjaTrader binaries. Passing checks do not establish native platform compatibility or live execution safety.
