@@ -4480,7 +4480,7 @@ stateChanged(attached,"GUARDED PAUSE — no new entries; existing lifecycle + ne
         {
             public ScrollTrack()
             {
-                var grip=Node<Border>();grip.SetValue(System.Windows.Controls.Border.BackgroundProperty,Neutral);
+                var grip=Node<Border>();grip.SetValue(System.Windows.Controls.Border.BackgroundProperty,Border);
                 grip.SetValue(System.Windows.Controls.Border.CornerRadiusProperty,new CornerRadius(5));
                 grip.SetValue(FrameworkElement.MarginProperty,new Thickness(2));
                 Thumb=new Thumb{Template=new ControlTemplate(typeof(Thumb)){VisualTree=grip}};
@@ -4864,7 +4864,7 @@ stateChanged(attached,"GUARDED PAUSE — no new entries; existing lifecycle + ne
         internal readonly ObservableCollection<AccountRow> Rows=new ObservableCollection<AccountRow>();
         readonly ListCollectionView monitor,accounts;
         internal readonly DataGrid AccountGrid=Table(), LogGrid=Table();
-        internal readonly ListBox AccountList=new ListBox{SelectionMode=SelectionMode.Extended,DisplayMemberPath="DisplayName",Width=218,Height=320};
+        internal readonly ListBox AccountList=new ListBox{SelectionMode=SelectionMode.Extended,DisplayMemberPath="DisplayName",Width=218,Height=460};
         internal readonly TabControl Sections=new TabControl();
         internal readonly ComboBox LeaderBox=Combo("Leader",new string[0],178),LanguageBox=Combo("Language",Lang.Names,148);
         internal readonly TextBox InstrumentBox=Input("Instrument","",112),Search=Input("Search","",142),AccountSearch=Input("Search accounts","",202);
