@@ -506,7 +506,7 @@ static void ContractRollEstimatedFallback() {
   Eq(false,InstrumentCatalog.IsEstimated("GC",after));
 }
 static void NtVersionNotice() {
-  Eq("",NtVersion.Notice("8.1.8.3"));
+  Eq("",NtVersion.Notice("8.1.9.3"));
   Eq("",NtVersion.Notice(""));
   Eq("",NtVersion.Notice(null));
   Eq(true,NtVersion.Notice("8.1.8.2").Contains("not the tested version"));
@@ -752,6 +752,24 @@ static void LogExportMask() {
   var roundedZero=ConsistencyEval(ConsistencySnap(1,100,true),ConsistencySnap(0,0,false,ratio:0.1));
   Eq(PositionConsistencyStatus.QtyMatch,roundedZero.Status); Eq("qty 0",roundedZero.Badge); NullDelta(roundedZero.PriceDeltaTicks);
   Eq(2,PositionConsistency.ExpectedSignedQuantity(4,0.5,10)); Eq(-3,PositionConsistency.ExpectedSignedQuantity(-3,1,10)); Eq(4,PositionConsistency.ExpectedSignedQuantity(10,1,4));
+ }
+ static void FixedModeDriftRequiresOwnedQuantity()
+ {
+  var leader=ConsistencySnap(4,100,true);
+  var follower=ConsistencySnap(6,100,true);
+  follower.Sizing=new RiskSettings{SizingMode="Fixed",FixedQuantity=3,MaxContracts=10};
+  var detached=ConsistencyEval(leader,follower);
+  Eq(PositionConsistencyStatus.Unavailable,detached.Status); Eq(PositionConsistency.ReasonNotComparable,detached.Reason);
+  NullDelta(detached.ExpectedQuantity); NullDelta(detached.QtyDelta);
+  leader.EvidenceUtc=ConsistencyNow;
+  Eq(PositionConsistency.ReasonNotComparable,ConsistencyEval(leader,follower).Reason);
+  follower.PlannedQuantity=6;
+  var attached=ConsistencyEval(leader,follower);
+  Eq(PositionConsistencyStatus.QtyMatch,attached.Status); Eq(6,attached.ExpectedQuantity);
+  follower.SignedQuantity=3;
+  leader.EvidenceUtc=ConsistencyNow.AddSeconds(-4);
+  var drift=ConsistencyEval(leader,follower);
+  Eq(PositionConsistencyStatus.QtyDiverge,drift.Status); Eq(-3,drift.QtyDelta);
  }
  static void PositionConsistencyUnknownData()
  {

@@ -1,19 +1,19 @@
 {
   "schema": 2,
-  "source_sha256": "9b0313ccc57d47fbe3dbf894d116b4731edf48dd54b0affd641dabf1c77f1c71",
+  "source_sha256": "52ed9cfdc38184e087f306ad3b5f618bd9ba85475bddcca0a4d986609adc7f4a",
   "checks": {
     "pure": {
-      "cases_discovered": 68,
+      "cases_discovered": 69,
       "fixtures_sha256": {
-        "RiskTests.cs": "b58efa7ad3f0ce5611cdb50560111f9a6305c48d46877765e1d31c6732dc4481"
+        "RiskTests.cs": "2991c254e7812af330e76d3323af2748cda70cb7f7c950cafb08239a4ba99200"
       },
       "windows_result": "pending"
     },
     "engine": {
-      "cases_discovered": 295,
+      "cases_discovered": 307,
       "fixtures_sha256": {
         "EngineTests.cs": "53b5bfabb60fd09be6a4d05c48265ffe418a3fb537ca6bbbc7ca5d14aa5e9182",
-        "EngineSafetyTests.cs": "e7e2c6e3f581be412922d0bfeb726859e12da1fa6bf6762584f82b8def069645"
+        "EngineSafetyTests.cs": "6775aa18f1f73b5156ab3d81c17b9ffac0ede9791109424bb4c8f2ba0e2e1458"
       },
       "windows_result": "pending"
     },

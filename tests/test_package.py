@@ -107,10 +107,11 @@ class PublicPackage(unittest.TestCase):
     def test_standard_installer_contract(self):
         script = (ROOT / 'scripts/install.ps1').read_text()
         for value in ('SupportsShouldProcess', 'NinjaDocs', 'Remove', 'KINFX-backups', 'yyyyMMdd-HHmmss',
-                      '[IO.File]::Replace', '[IO.File]::Copy($source, $temp', 'SHA256',
+                      '[IO.File]::Replace', '[IO.File]::Copy($source, $temp', 'function Get-Sha256',
+                      '[System.Security.Cryptography.SHA256]::Create()', '[System.IO.File]::OpenRead($Path)',
                       r'NinjaTrader\.NinjaScript\.AddOns\.Kinfx', 'Restore verification failed'):
             self.assertIn(value, script)
-        for value in ('#define', 'DashboardSafety', 'sim-allow.txt'):
+        for value in ('#define', 'DashboardSafety', 'sim-allow.txt', 'Get-FileHash'):
             self.assertNotIn(value, script)
         self.assertFalse((ROOT / 'scripts/install-simtest.ps1').exists())
 

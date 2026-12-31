@@ -7,7 +7,7 @@ NinjaScript Editor 使用單一 [C# 原始檔](../src/AddOns/KINFXTradeCopier.cs
 ## 程式邊界
 
 - 純邏輯區域包含口數計算、風控、XML、偏好設定、日誌遮蔽及自動產生的語言表。編輯 [strings.json](../i18n/strings.json) 後執行 `python -B scripts/gen_lang.py`。保留所有格式參數，繁體中文使用書面語。
-- 第二階段凍結純邏輯結束標記至 AccountRow 之前的引擎區域。正規化 SHA-256 為 `7655d4b0a0447f3efbb11c8d3faf845d1f95a87e8f440e6cbfaf4bd16a737b96`。重新產生語言表後須再次核對。
+- 第二階段凍結純邏輯結束標記至 AccountRow 之前的引擎區域。正規化 SHA-256 為 `ac734db031b8eece7313c18919b1d5945921429d93333fe2a193857c26a88c91`。重新產生語言表後須再次核對。
 - AccountRow 將回報轉為畫面屬性。DashboardView 使用 SessionSnapshot 顯示狀態，監察與設定各自篩選。ControlFactory 配合 CopierTheme 建立深色控制項，對話方塊各自保留草稿。
 - KINFXTradeCopierTab 負責儲存及存取帳戶。開始前須成功提交設定，並在發出平倉請求前固定模式及範圍。引擎會再次核對證據。
 - SettingsStore v3 分開儲存跟單設定、風控及觀察狀態。BulkEdit.Patch 只套用指定欄位，切勿跨帳戶覆寫完整記錄。重新載入不會啟動跟單。
