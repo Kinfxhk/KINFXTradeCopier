@@ -7,7 +7,7 @@ The AddOn is one [C# source file](../src/AddOns/KINFXTradeCopier.cs) for the Nin
 ## Boundaries
 
 - The pure region contains sizing, risk, XML persistence, preferences, event masking and the generated language table. Edit [strings.json](../i18n/strings.json), then run `python -B scripts/gen_lang.py`. Retain placeholders and written Traditional Chinese.
-- Stage 2 freezes the span from the end of the pure region to AccountRow. Its normalized SHA-256 is `ac734db031b8eece7313c18919b1d5945921429d93333fe2a193857c26a88c91`. The guard must pass after regeneration.
+- Stage 2 freezes the span from the end of the pure region to AccountRow. Its normalized SHA-256 is `a92d583b3a51d951e15ad49856c5db4b42d019a4a8736a2d70aa5b0b942e71c4`. The guard must pass after regeneration.
 - AccountRow maps telemetry onto UI properties. DashboardView renders a SessionSnapshot and keeps separate Monitor and Settings views. Inputs are created by ControlFactory with local CopierTheme resources. Dialogs own their drafts.
 - KINFXTradeCopierTab coordinates persistence and account access. Only an explicit Start after successful commit can attach. Mode and flatten scope are captured before dispatch. The engine rechecks evidence for reconciliation.
 - SettingsStore v3 separates copy, risk and observed state. BulkEdit.Patch accepts named fields only. Do not clone a whole account into another account. Session arming is never restored.

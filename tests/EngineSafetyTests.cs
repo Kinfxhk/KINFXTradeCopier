@@ -2881,15 +2881,164 @@ class EngineSafetyTests {
    Check(a.Submits==3&&a.Orders.Last().Quantity==2,"last market exit after retired group covers all remaining lots; "+Probe(a));
   }
  }
+ static void FollowerTargetFirst(string oco){
+  var l=Acc("leader");var a=Acc("fixed");
+  using(var e=ArmFixed(l,a)){
+   FixedEntry(e,l,a,4,3);
+   var target=LeaderLimit(l,NinjaTrader.Cbi.OrderAction.Sell,oco,2,110);l.Emit(target);Drain(e);
+   Check(a.Submits==2&&a.Orders.Last().Quantity==1,"first target copies one lot");
+   FillAtPosition(e,a.Orders.Last(),2);
+   var market=MarketSell(e,l,2);
+   Check(a.Submits==3&&a.Orders.Last().OrderType==NinjaTrader.Cbi.OrderType.Market&&a.Orders.Last().Quantity==2,
+    "close both remaining lots before the leader target callback; "+Probe(a));
+   FillAtPosition(e,target,2);FillAtPosition(e,market,0);
+   Check(a.Submits==3&&a.Orders.Last().Quantity==2&&a.Changes==0,"delayed fill never doubles the prefix");
+   FillAtPosition(e,a.Orders.Last(),0);
+   var row=e.Snapshot.Followers.Single();
+   Check(row.Owned==0&&row.ExitCompleted&&!row.Locked&&e.CanClose(),"follower closed exactly once");
+  }
+ }
+ static void FixedModeFollowerTargetFillBeforeLeaderFillStillClosesRemainder(){
+  FollowerTargetFirst("first half");
+ }
+ static void FixedModeIndependentTargetFillBeforeLeaderFillStillClosesRemainder(){
+  FollowerTargetFirst("");
+ }
+ static void FixedModeLeaderTargetFillFirstReservesPendingFollowerLots(){
+  foreach(string oco in new[]{"","first half"}){
+   var l=Acc("leader");var a=Acc("fixed");
+   using(var e=ArmFixed(l,a)){
+    FixedEntry(e,l,a,4,3);
+    var target=LeaderLimit(l,NinjaTrader.Cbi.OrderAction.Sell,oco,2,110);l.Emit(target);Drain(e);
+    var copy=a.Orders.Last();FillAtPosition(e,target,2);
+    var market=MarketSell(e,l,2);
+    Check(a.Submits==3&&a.Orders.Last().Quantity==2&&copy.Quantity==1&&a.CancelAttempts==0,
+     "market must reserve the pending target fill; "+Probe(a));
+    FillAtPosition(e,copy,2);FillAtPosition(e,market,0);
+    Check(a.Orders.Last().Quantity==2&&a.Changes==0,"no increase on the delayed follower callback");
+    FillAtPosition(e,a.Orders.Last(),0);
+    Check(e.Snapshot.Followers.Single().Owned==0&&e.CanClose(),"no reversal");
+   }
+  }
+ }
+ static void FixedModePartialTargetFillCountsOnlyImpliedLeaderLots(){
+  foreach(bool leaderFirst in new[]{false,true}){
+   var l=Acc("leader "+leaderFirst);var a=Acc("fixed "+leaderFirst);
+   using(var e=ArmFixed(l,a,fixedLots:5)){
+    FixedEntry(e,l,a,8,5);
+    var target=LeaderLimit(l,NinjaTrader.Cbi.OrderAction.Sell,"",4,110);l.Emit(target);Drain(e);
+    var copy=a.Orders.Last();Check(copy.Quantity==2,"four leader lots round to two");
+    Action leaderPartial=()=>{l.Positions[0].Quantity=6;target.Filled=2;target.OrderState=NinjaTrader.Cbi.OrderState.PartFilled;l.Emit(target);Drain(e);};
+    Action followerPartial=()=>{a.Positions[0].Quantity=4;copy.Filled=1;copy.OrderState=NinjaTrader.Cbi.OrderState.PartFilled;a.Emit(copy);Drain(e);};
+    if(leaderFirst)leaderPartial();else followerPartial();
+    MarketSell(e,l,2);
+    Check(a.Submits==3&&a.Orders.Last().Quantity==1,"partial target contributes two leader lots and one follower lot; "+Probe(a));
+    if(leaderFirst)followerPartial();else leaderPartial();
+    Check(a.Submits==3&&a.Orders.Last().Quantity==1&&a.CancelAttempts==0,"no double counting");
+   }
+  }
+ }
+ static void FixedModeFollowerFillBeforeLeaderFillSizesRemainingOco(){
+  var l=Acc("leader");var a=Acc("fixed");
+  using(var e=ArmFixed(l,a)){
+   FixedEntry(e,l,a,4,3);var market=MarketSell(e,l,2);FillAtPosition(e,a.Orders.Last(),2);
+   FixedBracket(e,l,"remaining",2);
+   Check(a.Submits==4&&a.Orders.Skip(2).All(x=>x.Quantity==2)&&UnprotectedNow(e)==0,"both legs immediately cover the remainder; "+Probe(a));
+   FillAtPosition(e,market,2);
+   Check(a.Changes==0&&a.Submits==4,"leader acknowledgement cannot add a second allocation");
+  }
+ }
+ static void FixedModeDelayedLeaderFillWakesZeroLotMarketExit(){
+  foreach(string oco in new[]{"","small"}){
+   var l=Acc("leader "+oco);var a=Acc("fixed "+oco);
+   using(var e=ArmFixed(l,a)){
+    FixedEntry(e,l,a,4,3);
+    var target=LeaderLimit(l,NinjaTrader.Cbi.OrderAction.Sell,oco,1,110);l.Emit(target);Drain(e);
+    var withdrawn=MarketSell(e,l,1);withdrawn.OrderState=NinjaTrader.Cbi.OrderState.Cancelled;l.Emit(withdrawn);Drain(e);
+    var active=MarketSell(e,l,1);
+    Check(a.Submits==1,"neither working alternative rounds up alone");
+    FillAtPosition(e,target,3);l.Emit(target);Drain(e);
+    Check(a.Submits==2&&a.Orders.Last().OrderType==NinjaTrader.Cbi.OrderType.Market&&a.Orders.Last().Quantity==1,
+     "delayed leader-only fill releases one rounded lot exactly once; "+Probe(a));
+    Check(ExitLink(e,a.Orders.Last()).Latest.Source==active,"a cancelled zero-lot order must stay retired");
+   }
+  }
+ }
+ static void FixedModeCancelPartialProtectionKeepsCycleFollowing(){
+  var l=Acc("leader");var a=Acc("fixed");
+  using(var e=ArmFixed(l,a)){
+   FixedEntry(e,l,a,4,3);
+   var target=LeaderLimit(l,NinjaTrader.Cbi.OrderAction.Sell,"",2,110);l.Emit(target);Drain(e);
+   Check(a.Submits==2&&a.Orders.Last().Quantity==1,"partial target working");
+   target.OrderState=NinjaTrader.Cbi.OrderState.Cancelled;l.Emit(target);Drain(e);
+   var row=e.Snapshot.Followers.Single();
+   Check(a.Cancels==1&&row.Owned==3&&row.Unprotected==3&&!row.ExitCompleted&&row.Following&&!row.Locked,"target cancellation keeps open cycle following; "+row.Reason);
+   var market=MarketSell(e,l,4);
+   Check(a.Submits==3&&a.Orders.Last().Quantity==3,"cancelled target consumes no lots; "+Probe(a));
+   FillAtPosition(e,market,0);FillAtPosition(e,a.Orders.Last(),0);
+   Check(e.Snapshot.Followers.Single().ExitCompleted&&e.CanClose(),"completed on actual flat");
+  }
+ }
+ static void FixedModeLostProtectionStillLocksOpenCycle(){
+  foreach(string loss in new[]{"stop","full limit","unexpected","reject"}){
+   var l=Acc("leader "+loss);var a=Acc("fixed "+loss);
+   using(var e=ArmFixed(l,a)){
+    FixedEntry(e,l,a,4,3);
+    var exit=LeaderLimit(l,NinjaTrader.Cbi.OrderAction.Sell,"",loss=="full limit"?4:2,110);
+    if(loss=="stop"){exit.OrderType=NinjaTrader.Cbi.OrderType.StopMarket;exit.LimitPrice=0;exit.StopPrice=95;}
+    l.Emit(exit);Drain(e);
+    if(loss=="unexpected"||loss=="reject"){
+     var copy=a.Orders.Last();copy.OrderState=loss=="reject"?NinjaTrader.Cbi.OrderState.Rejected:NinjaTrader.Cbi.OrderState.Cancelled;a.Emit(copy);
+    }else{exit.OrderState=NinjaTrader.Cbi.OrderState.Cancelled;l.Emit(exit);}
+    Drain(e);var row=e.Snapshot.Followers.Single();
+    Check(row.Locked&&!row.Following&&!row.ExitCompleted&&row.Owned==3&&row.Unprotected==3,"lost "+loss+" locks without declaring flat");
+   }
+  }
+ }
+ static void FixedModeDryRunPartialExitsMatchLiveCumulativeScale(){
+  foreach(string rounding in new[]{"Floor","Nearest","Ceiling"}){
+   var l=Acc("leader "+rounding);var a=Acc("fixed preview "+rounding);var log=new List<string>();
+   using(var e=new CopierEngine(s=>log.Add(s),t=>{},(b,s)=>{},(n,r)=>{})){
+    var settings=new RiskSettings{SizingMode="Fixed",FixedQuantity=3,MaxContracts=10,RoundingMode=rounding};
+    e.Start(l,inst,new[]{Tuple.Create(a,settings,new RiskLatch())},new ExecutionMode(true));Drain(e);
+    var buy=LeaderOrder(l,NinjaTrader.Cbi.OrderAction.Buy,"",4);l.Emit(buy);Drain(e);FillAtPosition(e,buy,4);
+    Check(log.Count(s=>s.Contains("Submit Buy 3 "))==1,"preview entry once");
+    int[] cumulative=rounding=="Floor"?new[]{0,1,2,3}:rounding=="Nearest"?new[]{1,2,2,3}:new[]{1,2,3,3};
+    for(int i=0;i<4;i++){
+     var sell=MarketSell(e,l,1);sell.OrderState=NinjaTrader.Cbi.OrderState.Working;l.Emit(sell);Drain(e);FillAtPosition(e,sell,3-i);
+     Check(log.Count(s=>s.Contains("Submit Sell "))==cumulative[i]&&log.Count(s=>s.Contains("Submit Sell 1 Market"))==cumulative[i],
+      rounding+" cumulative preview "+i+"; "+string.Join(" | ",log));
+     Check(log.Count(s=>s.StartsWith("DRY RUN")&&s.Contains("Sell")&&s.Contains("0 lots"))==i+1-cumulative[i],"zero increments explicitly skipped");
+    }
+    Check(e.Snapshot.Followers.Single().TradeCycleId==2,"flat preview starts a fresh cycle");
+    var next=LeaderOrder(l,NinjaTrader.Cbi.OrderAction.Buy,"",2);l.Emit(next);Drain(e);FillAtPosition(e,next,2);
+    var partial=MarketSell(e,l,1);
+    Check(log.Count(s=>s.Contains("Submit Sell "))==4&&log.Last(s=>s.Contains("Submit Sell ")).Contains(rounding=="Floor"?"Submit Sell 1 Market":"Submit Sell 2 Market"),"fresh ratio for the next cycle");
+    FillAtPosition(e,partial,1);
+    FixedBracket(e,l,"remainder",1);
+    Check(log.Count(s=>s.Contains(rounding=="Floor"?"Submit Sell 2 ":"Submit Sell 1 ")&&!s.Contains(" Market"))==2,"both OCO alternatives carry forward the independent exit remainder");
+    Check(a.Creates==0&&a.SubmitAttempts==0&&a.Submits==0&&a.Changes==0&&a.CancelAttempts==0&&e.Snapshot.Followers.Single().Owned==0,"previews never create exposure");
+   }
+  }
+ }
  static void FixedModeDryRunPreviewsOcoWithoutExposure(){
   var l=Acc("leader");var a=Acc("fixed preview");var log=new List<string>();
   using(var e=new CopierEngine(s=>log.Add(s),t=>{},(b,s)=>{},(n,r)=>{})){
-   var settings=new RiskSettings{SizingMode="Fixed",FixedQuantity=3,MaxContracts=10};
+   var settings=new RiskSettings{SizingMode="Fixed",FixedQuantity=3,MaxContracts=10,RoundingMode="Floor"};
    e.Start(l,inst,new[]{Tuple.Create(a,settings,new RiskLatch())},new ExecutionMode(true));Drain(e);
-   FixedBracket(e,l,"preview",4);e.Poll();Drain(e);
-   Check(log.Count(s=>s.StartsWith("DRY RUN would send to fixed preview: Submit Sell 3 "))==2&&!log.Any(s=>s.Contains("nothing to close")),"preview both OCO legs once");
+   l.Emit(LeaderOrder(l,NinjaTrader.Cbi.OrderAction.Buy,"",4));Drain(e);
+   FixedBracket(e,l,"first half",2);FixedBracket(e,l,"second half",2);e.Poll();Drain(e);
+   Check(log.Count(s=>s.StartsWith("DRY RUN would send to fixed preview: Submit Sell 1 "))==2&&
+    log.Count(s=>s.StartsWith("DRY RUN would send to fixed preview: Submit Sell 2 "))==2&&
+    log.Count(s=>s.Contains("Submit Sell "))==4&&!log.Any(s=>s.Contains("nothing to close")),"each OCO pair shares its cumulative quota");
    Check(a.Creates==0&&a.SubmitAttempts==0&&a.Submits==0&&a.Changes==0&&a.CancelAttempts==0&&e.Snapshot.Locked==0,"no live calls or lock");
    e.StopFlat();Drain(e);Check(!e.Attached,"dry bracket does not block stop");
+   log.Clear();
+   e.Start(l,inst,new[]{Tuple.Create(a,settings,new RiskLatch())},new ExecutionMode(true));Drain(e);
+   l.Emit(LeaderOrder(l,NinjaTrader.Cbi.OrderAction.Buy,"",2));Drain(e);
+   FixedBracket(e,l,"first half",2);
+   Check(log.Count(s=>s.Contains("Submit Sell 3 "))==2,"same OCO id in a new session gets the full new quota");
+   Check(a.Creates==0&&a.SubmitAttempts==0&&a.Submits==0&&a.Changes==0&&a.CancelAttempts==0,"restart is still a preview");
   }
  }
  static void FixedQuantityOncePerDistinctEntryAndClamp(){

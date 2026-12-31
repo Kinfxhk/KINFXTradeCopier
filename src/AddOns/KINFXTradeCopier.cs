@@ -2631,6 +2631,9 @@ namespace NinjaTrader.NinjaScript.AddOns.Kinfx
         public int ExitDroppedAtSequence;
         public double HighWater;
         public readonly Dictionary<string,ExitGroup> ExitGroups=new Dictionary<string,ExitGroup>();
+        // Per-cycle preview ledger. Reuse the orderless links keyed by leader id,
+        // never populate a follower Order or record synthetic execution evidence.
+        public readonly List<CopyLink> DryRunLinks=new List<CopyLink>();
         public long CapturedCallbacks, AppliedCallbacks;
     }
     internal sealed class OrderSnapshot
@@ -2998,7 +3001,9 @@ namespace NinjaTrader.NinjaScript.AddOns.Kinfx
                         }
                         else
                         {
-                            var plan=SizingPolicy.PlanEntry(s.Quantity,f.Settings,Math.Abs(EntryPosition(f)),PendingEntries(f));
+                            var plan=DryRun&&f.Settings.SizingMode=="Fixed"
+                                ?SizingPolicy.PlanEntry(s.Quantity,f.Settings,PreviewCommittedLots(f))
+                                :SizingPolicy.PlanEntry(s.Quantity,f.Settings,Math.Abs(EntryPosition(f)),PendingEntries(f));
                             if(plan.Reason.Length>0)log(f.Account.Name+": "+plan.Reason);
                             desired=plan.Quantity;
                         }
@@ -3006,14 +3011,15 @@ namespace NinjaTrader.NinjaScript.AddOns.Kinfx
                         if(desired<=0&&(!s.Exit||string.IsNullOrEmpty(s.Oco)&&f.Settings.SizingMode!="Fixed"))continue;
                         var link=new CopyLink {Follower=f,TradeCycleId=f.TradeCycleId,Latest=s,Exit=s.Exit,Desired=desired,
                             DesiredSpec=new DesiredOrderSpec(desired,s.Limit,s.Stop),Oco=oco.Get(f.Account.Name+"#"+f.TradeCycleId,s.Oco),Waiting=true};
-                        link.EntrySequence=++nextEntrySequence;copies.Add(link);if(!DryRun)RegisterGroup(link);
+                        link.EntrySequence=++nextEntrySequence;copies.Add(link);
+                        if(DryRun&&f.Settings.SizingMode=="Fixed")f.DryRunLinks.Add(link);
+                        if(!DryRun||f.Settings.SizingMode=="Fixed")RegisterGroup(link);
                         Submit(link);
                     }
                     catch(Exception ex) { Lock(f,"Order error: "+LogExport.Detail(ex)); }
                 }
-                return;
             }
-            foreach(CopyLink link in copies)
+            else foreach(CopyLink link in copies)
             {
                 try
                 {
@@ -3024,7 +3030,16 @@ namespace NinjaTrader.NinjaScript.AddOns.Kinfx
                         {link.Cancelled=true;log("DRY RUN would cancel "+link.Follower.AccountKey);}
                         else if(Alive(s.State)&&(link.Latest.Quantity!=s.Quantity||link.Latest.Limit!=s.Limit||link.Latest.Stop!=s.Stop))
                             log("DRY RUN would amend "+link.Follower.AccountKey);
-                        link.Latest=s;continue;
+                        bool resized=link.Latest.Quantity!=s.Quantity;
+                        link.Latest=s;
+                        if(link.Follower.Settings.SizingMode=="Fixed")
+                        {
+                            if(resized&&link.Exit&&link.Group==null&&Alive(s.State))
+                                link.Desired=ExitQuantity(link.Follower,s,link).GetValueOrDefault();
+                            if(resized||link.Cancelled||s.Filled>0)AllocateGroupLots(link.Follower);
+                            if(s.Exit&&s.Filled>0)FinishPreviewCycleIfFlat(link.Follower);
+                        }
+                        continue;
                     }
                     if(s.Action!=link.Latest.Action||s.Type!=link.Latest.Type||s.Oco!=link.Latest.Oco||s.Tif!=link.Latest.Tif)
                     { link.OwnershipUncertain=true;if(link.Group!=null)link.Group.Frozen=true;Lock(link.Follower,"Unsupported leader action / type / OCO / time-in-force transition — submitted order unchanged; manual recovery required");continue; }
@@ -3063,14 +3078,55 @@ namespace NinjaTrader.NinjaScript.AddOns.Kinfx
                 }
                 catch(Exception ex) { Lock(link.Follower,"Manage error: "+LogExport.Detail(ex)); }
             }
-            // Filled links retained: follower fills may lag, and protective exits can arrive later.
+            // A retired OCO member can still advance the leader ledger. Refresh even
+            // when its own copy ignored this callback. MaintainProtection submits only
+            // after the leader callback has been applied and rechecks exit capacity.
+            if(s.Exit&&(s.Filled>0||Order.IsTerminalState(s.State)))
+            {
+                foreach(var link in links.Values.SelectMany(v=>v).Where(x=>x.Exit&&x.Group==null&&x.Order==null&&
+                    !x.Cancelled&&!x.FlatRetired&&(x.Waiting||x.Desired==0)&&Alive(x.Latest.State)&&
+                    x.TradeCycleId==x.Follower.TradeCycleId&&!x.Follower.ExitCompleted&&x.Follower.Settings.SizingMode=="Fixed")
+                    .OrderBy(x=>x.EntrySequence))
+                {
+                    link.Desired=ExitQuantity(link.Follower,link.Latest,link,refresh:true).GetValueOrDefault();
+                    link.DesiredSpec=new DesiredOrderSpec(link.Desired,link.Latest.Limit,link.Latest.Stop);
+                    link.Waiting=link.Desired>0;
+                    if(DryRun&&link.Waiting)Submit(link);
+                }
+            }
+        }
+        // A preview has no provider callbacks. In live mode the same proportion
+        // can reserve pending lots for sizing, never establish a follower fill.
+        int ProportionalFill(CopyLink x)
+        {
+            int filled=Math.Min(x.Latest.Quantity,leaderLedger.Filled(x.Latest.Id));
+            int quantity=DryRun?x.Desired:x.RequestedQuantity;
+            return (int)SizingPolicy.Round((decimal)quantity*filled/x.Latest.Quantity,x.Follower.Settings.RoundingMode);
+        }
+        int PreviewCommittedLots(EngineAccount f)
+        {
+            return Math.Max(0,f.DryRunLinks.Sum(x=>x.Exit?-ProportionalFill(x):x.Cancelled?ProportionalFill(x):x.Desired));
+        }
+        void FinishPreviewCycleIfFlat(EngineAccount f)
+        {
+            long opened=f.DryRunLinks.Where(x=>!x.Exit).Sum(x=>(long)(x.Cancelled?leaderLedger.Filled(x.Latest.Id):x.Latest.Quantity));
+            long closed=f.DryRunLinks.Where(x=>x.Exit).Sum(x=>(long)leaderLedger.Filled(x.Latest.Id));
+            if(opened==0||closed!=opened)return;
+            f.DryRunLinks.Clear();f.ExitGroups.Clear();f.TradeCycleId++;Publish(f);
+        }
+        IEnumerable<CopyLink> CycleLinks(EngineAccount f)
+        {
+            if(DryRun)return f.DryRunLinks;
+            return links.Values.SelectMany(v=>v).Where(x=>x.Follower==f&&x.TradeCycleId==f.TradeCycleId&&!x.FlatRetired);
         }
         // Match the side of the copied entry, including ticket-style Sell to open a short.
         IEnumerable<CopyLink> CycleEntries(EngineAccount f,bool exitLong)
         {
-            return links.Values.SelectMany(v=>v).Where(x=>x.Follower==f&&x.TradeCycleId==f.TradeCycleId&&
-                !x.Exit&&!x.FlatRetired&&x.Order!=null&&(exitLong?x.SubmittedAction==OrderAction.Buy:
-                x.SubmittedAction==OrderAction.SellShort||x.SubmittedAction==OrderAction.Sell));
+            return CycleLinks(f).Where(x=>{
+                var action=DryRun?x.Latest.Action:x.SubmittedAction;
+                return !x.Exit&&(DryRun||x.Order!=null)&&(exitLong?action==OrderAction.Buy:
+                    action==OrderAction.SellShort||action==OrderAction.Sell);
+            });
         }
         static int EntryCapacity(CopyLink entry)
         {
@@ -3086,12 +3142,12 @@ namespace NinjaTrader.NinjaScript.AddOns.Kinfx
                 return LeaderLots==0?0:Math.Min(int.MaxValue,(decimal)quantity*FollowerLots/LeaderLots);
             }
         }
-        static ExitScale FixedScale(IEnumerable<CopyLink> entries)
+        ExitScale FixedScale(IEnumerable<CopyLink> entries)
         {
             var scale=new ExitScale();
             foreach(var entry in entries)
             {
-                int capacity=EntryCapacity(entry);
+                int capacity=DryRun?(entry.Cancelled?ProportionalFill(entry):entry.Desired):EntryCapacity(entry);
                 if(capacity==0)continue;
                 var s=entry.Latest;
                 scale.LeaderLots+=s.State==OrderState.Cancelled||s.State==OrderState.Rejected?s.Filled:s.Quantity;
@@ -3104,31 +3160,54 @@ namespace NinjaTrader.NinjaScript.AddOns.Kinfx
             if(f.Settings.SizingMode=="Fixed")return scale.Scale(quantity);
             return Math.Min(int.MaxValue,SizingPolicy.Scale(quantity,f.Settings.Ratio));
         }
+        // The two callbacks can arrive in either order. Count the larger proven
+        // prefix once, without inventing a leader execution in the intent ledger.
+        int AccountedLeaderExitLots(CopyLink x,ExitScale scale)
+        {
+            int lf=leaderLedger.Filled(x.Latest.Id);
+            if(x.ObservedFilled<=0)return lf;
+            if(x.ObservedState==OrderState.Filled||x.RequestedQuantity>0&&x.ObservedFilled>=x.RequestedQuantity)
+                return Math.Max(lf,x.Latest.Quantity);
+            if(scale.FollowerLots==0)return lf;
+            decimal implied=decimal.Ceiling((decimal)x.ObservedFilled*scale.LeaderLots/scale.FollowerLots);
+            return Math.Max(lf,(int)Math.Min(x.Latest.Quantity,implied));
+        }
+        int AccountedFollowerExitLots(CopyLink x)
+        {
+            if(DryRun)return ProportionalFill(x);
+            int pending=CapturedRemaining(x);
+            if(pending==0)return x.ObservedFilled;
+            // A leader-first fill can still execute against this reservation.
+            // Never subtract a pending fill twice, or after its terminal ACK.
+            return Math.Max(x.ObservedFilled,Math.Min(x.ObservedFilled+pending,ProportionalFill(x)));
+        }
         // A rounded zero still contributes to the next exit. Null has no matching
         // entry and must never acquire a claim on a later trade.
-        int? ExitQuantity(EngineAccount f,OrderSnapshot s,CopyLink current=null)
+        int? ExitQuantity(EngineAccount f,OrderSnapshot s,CopyLink current=null,bool refresh=false)
         {
             if(f.Settings.SizingMode!="Fixed")
                 return (int)SizingPolicy.Round(Math.Min(int.MaxValue,SizingPolicy.Scale(s.Quantity,f.Settings.Ratio)),f.Settings.RoundingMode);
-            if(DryRun)return f.Settings.FixedQuantity;
             bool exitLong=s.Action==OrderAction.Sell;
-            var scale=FixedScale(CycleEntries(f,exitLong));
+            // Re-evaluation of an earlier zero must not adopt a later scale-in.
+            var entries=CycleEntries(f,exitLong);
+            if(refresh&&current!=null)entries=entries.Where(x=>x.EntrySequence<current.EntrySequence);
+            var scale=FixedScale(entries);
             if(scale.LeaderLots==0||scale.FollowerLots==0)return null;
             // An OCO's alternatives share a quota in AllocateGroupLots. For independent
             // exits round the cumulative leader quantity once, then deduct prior allocations.
             long prior=0,allocated=0;
             if(string.IsNullOrEmpty(s.Oco))
             {
-                foreach(var x in links.Values.SelectMany(v=>v).Where(x=>x.Follower==f&&x.TradeCycleId==f.TradeCycleId&&
-                    x.Exit&&!x.FlatRetired&&(x.Latest.Action==OrderAction.Sell)==exitLong&&(current==null||x.EntrySequence<current.EntrySequence)))
+                foreach(var x in CycleLinks(f).Where(x=>x.Exit&&(x.Latest.Action==OrderAction.Sell)==exitLong&&
+                    (current==null||x.EntrySequence<current.EntrySequence)))
                 {
                     // Working protection is not an earlier market scale-out. Only executed
                     // lots from alternative exits count towards the market-close prefix.
                     if(x.Group!=null||s.Type==OrderType.Market&&x.Latest.Type!=OrderType.Market||
                         x.Latest.State==OrderState.Cancelled||x.Latest.State==OrderState.Rejected)
                     {
-                        prior+=leaderLedger.Filled(x.Latest.Id);
-                        allocated+=x.ObservedFilled;
+                        prior+=AccountedLeaderExitLots(x,scale);
+                        allocated+=AccountedFollowerExitLots(x);
                     }
                     else if(!x.Cancelled||x.ObservedState==OrderState.Filled)
                     {
@@ -3138,6 +3217,7 @@ namespace NinjaTrader.NinjaScript.AddOns.Kinfx
                 }
             }
             decimal target=SizingPolicy.Round(scale.Scale(prior+s.Quantity),f.Settings.RoundingMode);
+            if(DryRun)target=Math.Min(target,scale.FollowerLots);
             return (int)Math.Max(0,target-allocated);
         }
         void RegisterGroup(CopyLink link)
@@ -3175,13 +3255,15 @@ namespace NinjaTrader.NinjaScript.AddOns.Kinfx
             foreach(var side in groups.GroupBy(g=>g.Members[0].Latest.Action==OrderAction.Sell))
             {
                 var entries=CycleEntries(f,side.Key).OrderBy(x=>x.EntrySequence).ToArray();
-                var independent=links.Values.SelectMany(v=>v).Where(x=>x.Follower==f&&x.TradeCycleId==f.TradeCycleId&&
-                    x.Exit&&x.Group==null&&!x.FlatRetired&&(x.Latest.Action==OrderAction.Sell)==side.Key).ToArray();
+                var independent=CycleLinks(f).Where(x=>x.Exit&&x.Group==null&&(x.Latest.Action==OrderAction.Sell)==side.Key).ToArray();
                 int consumed=independent.Sum(x=>x.ObservedFilled);
                 bool fixedMode=f.Settings.SizingMode=="Fixed";
                 var scale=fixedMode?FixedScale(entries):new ExitScale();
-                long leaderTotal=fixedMode?independent.Sum(x=>(long)leaderLedger.Filled(x.Latest.Id)):0;
-                decimal total=0;long previous=fixedMode?consumed:0;
+                long leaderTotal=fixedMode?independent.Sum(x=>(long)AccountedLeaderExitLots(x,scale)):0;
+                // A pending execution affects the rounding prefix only. Ordinal
+                // ownership below still consumes exactly the captured follower fills.
+                long previous=fixedMode?independent.Sum(x=>(long)AccountedFollowerExitLots(x)):0;
+                decimal total=0;
                 foreach(var g in side)
                 {
                     if(!g.Completed&&!g.Frozen)
@@ -3200,8 +3282,28 @@ namespace NinjaTrader.NinjaScript.AddOns.Kinfx
                     long whole=checked((long)SizingPolicy.Round(total+scale.Scale(leaderTotal),f.Settings.RoundingMode));
                     g.PlannedQuota=checked((int)Math.Max(0,whole-previous));previous+=g.PlannedQuota;
                 }
-                AllocateGroupLots(side,entries,consumed,scale);
+                if(DryRun)
+                {
+                    // Use the same cumulative quotas and leg caps, without creating
+                    // ownership claims, waiting orders or live coverage.
+                    long available=Math.Max(0,scale.FollowerLots-independent.Sum(x=>x.Cancelled?ProportionalFill(x):x.Desired));
+                    foreach(var g in side)
+                    {
+                        g.Quota=(int)Math.Min(available,g.PlannedQuota);available-=g.Quota;
+                        foreach(var member in g.Members)member.Desired=GroupMemberQuantity(member,scale);
+                    }
+                }
+                else AllocateGroupLots(side,entries,consumed,scale);
             }
+        }
+        static int GroupMemberQuantity(CopyLink member,ExitScale scale)
+        {
+            var g=member.Group;
+            int limit=checked((int)decimal.Ceiling(ScaledGroupQuantity(member.Follower,scale,member.Latest.Quantity)));
+            // A full-sized leg shares the complete cumulative quota, including
+            // rounding carried across a scale-in. Smaller targets keep their cap.
+            if(member.Follower.Settings.SizingMode=="Fixed"&&member.Latest.Quantity==g.LeaderDemand)limit=g.PlannedQuota;
+            return Math.Min(g.Quota,limit);
         }
         void AllocateGroupLots(IEnumerable<ExitGroup> groups,CopyLink[] entries,int consumedLots,ExitScale scale)
         {
@@ -3243,11 +3345,7 @@ namespace NinjaTrader.NinjaScript.AddOns.Kinfx
                 }
                 foreach(var member in g.Members)
                 {
-                    int limit=checked((int)decimal.Ceiling(ScaledGroupQuantity(f,scale,member.Latest.Quantity)));
-                    // A full-sized leg shares the complete cumulative quota, including
-                    // rounding carried across a scale-in. Smaller targets keep their cap.
-                    if(f.Settings.SizingMode=="Fixed"&&member.Latest.Quantity==g.LeaderDemand)limit=g.PlannedQuota;
-                    member.Desired=Math.Min(g.Quota,limit);
+                    member.Desired=GroupMemberQuantity(member,scale);
                     if(member.Order==null&&!member.Cancelled)member.Waiting=member.Desired>0;
                 }
             }
@@ -3401,7 +3499,12 @@ namespace NinjaTrader.NinjaScript.AddOns.Kinfx
             // position in AllowedRemaining. Those protective orders are then cancelled by the existing Change path (qty<=filled once the market exit is accepted) and, for OCO
             // members, by the exit-fill path; MarketExitFillCancelsOwnOrphanedStopWithoutOco pins that they are cancelled exactly once.
             bool marketExit=current.Exit&&current.Latest.Type==OrderType.Market;
-            var reservations=links.Values.SelectMany(v=>v).Where(x=>x.Follower==f&&x!=current&&x.Exit&&x.Order!=null&&x.SubmittedAction==current.Latest.Action&&!(marketExit&&x.Latest!=null&&x.Latest.Type!=OrderType.Market))
+            var reservations=links.Values.SelectMany(v=>v).Where(x=>x.Follower==f&&x!=current&&x.Exit&&x.Order!=null&&x.SubmittedAction==current.Latest.Action)
+                // A Fixed market close can include earlier target fills in its prefix.
+                // Keep the outstanding reservation while either execution may be in
+                // flight, including a leader fill preceding its follower callback.
+                .Where(x=>!marketExit||x.Latest.Type==OrderType.Market||f.Settings.SizingMode=="Fixed"&&
+                    (x.ObservedFilled>0||leaderLedger.Filled(x.Latest.Id)>0||current.Order==null&&x.CancellationRequested))
                 // Issue #3: a sibling the engine retired because its OCO group completed no longer reserves capacity for ANOTHER group.
                 // Its stale captured Working state would otherwise make a still-open group look like it has no closable exposure and
                 // get its sole protection cancelled. Leader-cancelled links (Cancelled but not OcoRetired) still reserve until acknowledged.
@@ -3502,6 +3605,7 @@ namespace NinjaTrader.NinjaScript.AddOns.Kinfx
             {
                 link.Waiting=false;
                 if(link.Desired>0)Emit("Preview","Order","Order",f.Account.Name,"DRY RUN would send to "+f.Account.Name+": Submit "+s.Action+" "+link.Desired+" "+s.Type);
+                else if(link.Exit&&f.Settings.SizingMode=="Fixed")Emit("Preview","Order","Order",f.Account.Name,"DRY RUN would skip "+f.Account.Name+": "+s.Action+" "+s.Type+" — 0 lots after cumulative sizing");
                 return;
             }
             if(link.Exit&&link.Desired==0){link.Waiting=false;return;}
@@ -3729,11 +3833,26 @@ namespace NinjaTrader.NinjaScript.AddOns.Kinfx
                     }
                     if(link.TradeCycleId==f.TradeCycleId&&link.Exit&&link.Group==null&&(eventState==OrderState.Cancelled||eventState==OrderState.Rejected))
                     {
-                        f.ExitCompleted=true; f.Following=false; link.Cancelled=true; link.Waiting=false;
-                        CancelEntries(f);
-                        foreach(var waiting in links.Values.SelectMany(v=>v).Where(x=>x.Follower==f&&x.Exit&&x.Waiting&&x.Order==null&&x.Group==null)) { waiting.Cancelled=true;waiting.Waiting=false; }
+                        link.Cancelled=true;link.Waiting=false;
+                        int owned=OwnedPosition(f);
+                        if(f.Settings.SizingMode!="Fixed"||owned==0)
+                        {
+                            f.ExitCompleted=true;f.Following=false;CancelEntries(f);
+                            foreach(var waiting in links.Values.SelectMany(v=>v).Where(x=>x.Follower==f&&x.Exit&&x.Waiting&&x.Order==null&&x.Group==null)) { waiting.Cancelled=true;waiting.Waiting=false; }
+                        }
                         bool protectedElsewhere=links.Values.SelectMany(v=>v).Any(x=>x.Follower==f&&x.Exit&&x!=link&&x.Order!=null&&!Order.IsTerminalState(x.Order.OrderState)&&!x.Cancelled);
-                        if(OwnedPosition(f)!=0&&!protectedElsewhere&&!f.Flattening)Lock(f,"Protective exit terminal with uncovered exposure — manual review required"+(UnprotectedLots(f)>0?" — "+UnprotectedText(f):""));
+                        if(owned!=0&&!protectedElsewhere&&!f.Flattening)
+                        {
+                            // Only the leader's explicit withdrawal of an unfilled partial
+                            // limit target is routine. Lost stops, full-size protection,
+                            // unexpected cancellation and rejection still lock the account.
+                            bool withdrawnTarget=f.Settings.SizingMode=="Fixed"&&eventState==OrderState.Cancelled&&
+                                link.CancellationRequested&&link.Latest.State==OrderState.Cancelled&&link.Latest.Type==OrderType.Limit&&
+                                link.ObservedFilled==0&&leaderLedger.Filled(link.Latest.Id)==0&&link.RequestedQuantity>0&&
+                                Math.Max(link.Desired,link.ReservedQuantity)<Math.Abs((long)owned);
+                            if(withdrawnTarget)log(f.Account.Name+": partial limit target cancelled — "+UnprotectedText(f));
+                            else Lock(f,"Protective exit terminal with uncovered exposure — manual review required"+(UnprotectedLots(f)>0?" — "+UnprotectedText(f):""));
+                        }
                     }
                     if(!link.Exit&&snapshot.Filled>prior&&f.ExitDroppedNothingToClose&&link.EntrySequence<f.ExitDroppedAtSequence&&!f.Flattening&&!f.Latch.Locked)Lock(f,"Entry fill arrived AFTER the leader exit was ignored as 'nothing to close' — no copied exit covers it; manual recovery required; coverage not established"+(UnprotectedLots(f)>0?" — "+UnprotectedText(f):""));
                     if(!link.Exit&&snapshot.Filled>prior&&f.ExitCompleted){f.LateEntryCoverageWarning=true;Lock(f,LateEntryReason+(UnprotectedLots(f)>0?" — "+UnprotectedText(f):""));}
@@ -3769,6 +3888,7 @@ namespace NinjaTrader.NinjaScript.AddOns.Kinfx
         }
         void MaintainProtection(EngineAccount f)
         {
+            if(DryRun)return;
             ReconcileGroups(f);
             if(f.Flattening)return;
             foreach(var link in links.Values.SelectMany(x=>x).Where(x=>x.Follower==f && x.Waiting && !x.Cancelled && (!x.Exit||!f.ExitCompleted||CertifiedWaitingProtection(x))).ToArray())
