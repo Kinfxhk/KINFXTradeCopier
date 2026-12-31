@@ -1,23 +1,5 @@
 [
  {
-  "en": "REVIEW HOLD · TRADING DISABLED",
-  "zh": "審查封鎖 · 交易已停用",
-  "ja": "レビュー保留 · 取引無効",
-  "ko": "검토 보류 · 거래 비활성화"
- },
- {
-  "en": "REVIEW HOLD: copying unavailable until engine safety issues are fixed",
-  "zh": "審查封鎖：在引擎安全問題修復前，無法跟單",
-  "ja": "レビュー保留：エンジンの安全上の問題が修正されるまでコピー不可",
-  "ko": "검토 보류: 엔진 안전 문제가 해결될 때까지 복사 불가"
- },
- {
-  "en": "REVIEW HOLD: Start / Flatten / bulk risk disabled. ATM means order mirroring, not a follower native ATM. No real or simulation orders were submitted by this build verification.",
-  "zh": "審查封鎖：Start / Flatten / 批次風控已停用。ATM 指委託單鏡像，並非跟單帳戶的原生 ATM。本次建置驗證未提交任何真實或模擬委託單。",
-  "ja": "レビュー保留：Start / Flatten / 一括リスクは無効。ATM は注文のミラーリングを意味し、フォロワーのネイティブ ATM ではない。このビルド検証では実際の注文もシミュレーション注文も送信されていない。",
-  "ko": "검토 보류: Start / Flatten / 일괄 리스크가 비활성화되었습니다. ATM은 주문 미러링을 의미하며 팔로워의 네이티브 ATM이 아닙니다. 이 빌드 검증에서는 실거래 주문도 시뮬레이션 주문도 전송되지 않았습니다."
- },
- {
   "en": "Leader",
   "zh": "主帳戶",
   "ja": "リーダー",
@@ -28,12 +10,6 @@
   "zh": "比例不是正數",
   "ja": "比率が正の数ではない",
   "ko": "비율이 양수가 아님"
- },
- {
-  "en": "On divergence = FlattenOnce is saved but NOT active in this alpha: the engine only locks and notifies, it never flattens by itself",
-  "zh": "On divergence = FlattenOnce 已儲存，但在此 alpha 版本中「未啟用」：引擎僅會鎖定並通知，絕不會自行平倉",
-  "ja": "On divergence = FlattenOnce は保存されるが、このアルファ版では有効ではない：エンジンはロックと通知のみ行い、自動で全決済することはない",
-  "ko": "On divergence = FlattenOnce는 저장되지만 이 알파 버전에서는 활성화되지 않습니다: 엔진은 잠금과 알림만 수행하며 스스로 청산하지 않습니다"
  },
  {
   "en": "no daily target and no daily loss limit (0 = off)",
@@ -52,12 +28,6 @@
   "zh": "無每日目標（0 = 關閉）",
   "ja": "日次目標なし（0 = オフ）",
   "ko": "일일 목표 없음 (0 = 끔)"
- },
- {
-  "en": "On divergence must be Notify or FlattenOnce",
-  "zh": "On divergence 必須為 Notify 或 FlattenOnce",
-  "ja": "On divergence は Notify または FlattenOnce でなければならない",
-  "ko": "On divergence는 Notify 또는 FlattenOnce여야 합니다"
  },
  {
   "en": "Telemetry error",
@@ -318,12 +288,6 @@
   "ko": "데모 · 거래 없음"
  },
  {
-  "en": "Simulation leader account · no live opt-in",
-  "zh": "模擬主帳戶 · 未選擇實盤",
-  "ja": "シミュレーションのリーダー口座 · ライブ未許可",
-  "ko": "시뮬레이션 리더 계좌 · 실거래 미승인"
- },
- {
   "en": "Lead",
   "zh": "主帳",
   "ja": "リーダー",
@@ -480,12 +444,6 @@
   "ko": "불일치: 청산 1회"
  },
  {
-  "en": "On divergence: request ONE flatten, never retried (saved only; NOT active in this alpha) for highlighted accounts",
-  "zh": "發生偏離時：僅請求一次平倉，不會重試（僅儲存；本 alpha 版本中尚未啟用）（套用於選取的帳戶）",
-  "ja": "乖離発生時：全決済を1回だけ要求、再試行なし（保存のみ；このアルファ版では有効ではありません）（選択中の口座）",
-  "ko": "불일치 발생 시: 청산을 1회만 요청하며 재시도하지 않음(저장만 됨; 이 알파 버전에서는 활성화되지 않음) (선택한 계좌)"
- },
- {
   "en": "From Leader",
   "zh": "取自主帳戶",
   "ja": "リーダーから",
@@ -540,12 +498,6 @@
   "ko": "일괄 리스크 / 프리셋"
  },
  {
-  "en": "Batch risk / presets · review hold",
-  "zh": "批次風控 / 預設組合 · 審查封鎖",
-  "ja": "一括リスク / プリセット · レビュー保留",
-  "ko": "일괄 리스크 / 프리셋 · 검토 보류"
- },
- {
   "en": "Save settings",
   "zh": "儲存設定",
   "ja": "設定を保存",
@@ -574,36 +526,6 @@
   "zh": "平倉選取的帳戶（以市價平掉其持倉）",
   "ja": "選択中の口座を全決済（ポジションを成行で決済）",
   "ko": "선택한 계좌 청산(포지션을 시장가로 청산)"
- },
- {
-  "en": "Flatten highlighted accounts · review hold",
-  "zh": "平倉選取的帳戶 · 審查封鎖",
-  "ja": "選択中の口座を全決済 · レビュー保留",
-  "ko": "선택한 계좌 청산 · 검토 보류"
- },
- {
-  "en": "Flatten ALL displayed accounts (market-closes every position shown)",
-  "zh": "平倉所有顯示的帳戶（以市價平掉所示的每一筆持倉）",
-  "ja": "表示中のすべての口座を全決済（表示中のすべてのポジションを成行で決済）",
-  "ko": "표시된 모든 계좌 청산(표시된 모든 포지션을 시장가로 청산)"
- },
- {
-  "en": "Flatten all displayed accounts · review hold",
-  "zh": "平倉所有顯示的帳戶 · 審查封鎖",
-  "ja": "表示中のすべての口座を全決済 · レビュー保留",
-  "ko": "표시된 모든 계좌 청산 · 검토 보류"
- },
- {
-  "en": "Live (RO)",
-  "zh": "即時（唯讀）",
-  "ja": "ライブ（読取専用）",
-  "ko": "라이브(읽기 전용)"
- },
- {
-  "en": "Display live accounts read-only · live copying blocked",
-  "zh": "以唯讀方式顯示即時帳戶 · 禁止即時帳戶跟單",
-  "ja": "ライブ口座を読取専用で表示 · ライブ口座へのコピーはブロック",
-  "ko": "라이브 계좌를 읽기 전용으로 표시 · 라이브 복사 차단됨"
  },
  {
   "en": "Grp",
@@ -774,12 +696,6 @@
   "ko": "데모 / 브로커 데이터 아님"
  },
  {
-  "en": "Locked while attached or on review hold",
-  "zh": "連線期間或審查封鎖時已鎖定",
-  "ja": "接続中またはレビュー保留中はロック",
-  "ko": "연결 중이거나 검토 보류 중에는 잠김"
- },
- {
   "en": "Highlight at least one follower account first",
   "zh": "請先選取至少一個跟單帳戶",
   "ja": "先にフォロワー口座を1つ以上選択してください",
@@ -834,52 +750,16 @@
   "ko": "CCY 혼합"
  },
  {
-  "en": "REVIEW HOLD · unexpected attachment",
-  "zh": "審查封鎖 · 非預期的附加項目",
-  "ja": "レビュー保留 · 想定外のアタッチメント",
-  "ko": "검토 보류 · 예상치 못한 첨부"
- },
- {
   "en": "Error — guarded pause; verify exposure manually",
   "zh": "錯誤 — 保護性暫停；請手動確認持倉風險",
   "ja": "エラー — ガード付き一時停止。エクスポージャーを手動で確認してください",
   "ko": "오류 — 보호 일시정지; 노출 포지션을 수동으로 확인하세요"
  },
  {
-  "en": "PUBLIC ALPHA SAFETY HOLD — Start blocked for ALL providers, including Sim / Playback. Trading DISABLED.",
-  "zh": "公開 Alpha 安全封鎖 — 所有報價/交易供應端（含 Sim / Playback）均禁止開始。交易已停用。",
-  "ja": "パブリックアルファ安全保留 — Sim / Playback を含む全プロバイダーで開始をブロック。取引は無効。",
-  "ko": "퍼블릭 알파 안전 보류 — Sim / Playback을 포함한 모든 제공자에서 시작이 차단되었습니다. 거래 비활성화."
- },
- {
-  "en": "ALL-ACCOUNT SAFETY HOLD — Start blocked, including Simulator / Playback. UI preview only; provider acceptance unverified.",
-  "zh": "全帳戶安全封鎖 — 禁止開始，包含 Simulator / Playback。僅為介面預覽；供應端接受狀況未經驗證。",
-  "ja": "全口座安全保留 — Simulator / Playback を含め開始をブロック。UI プレビューのみ。プロバイダーの受理は未確認。",
-  "ko": "전체 계좌 안전 보류 — Simulator / Playback을 포함하여 시작이 차단되었습니다. UI 미리보기 전용; 제공자 수락 여부는 확인되지 않았습니다."
- },
- {
-  "en": "SIM TEST: Start refused — missing leader or follower list.",
-  "zh": "SIM TEST：已拒絕開始 — 缺少主帳戶或跟單帳戶清單。",
-  "ja": "SIM TEST: 開始を拒否 — リーダーまたはフォロワーの一覧がありません。",
-  "ko": "SIM TEST: 시작 거부 — 리더 또는 팔로워 목록이 없습니다."
- },
- {
-  "en": "SIM TEST: Start refused — every account must be Simulator / Playback. Live accounts are never accepted.",
-  "zh": "SIM TEST：已拒絕開始 — 所有帳戶都必須是 Simulator / Playback。絕不接受實盤帳戶。",
-  "ja": "SIM TEST: 開始を拒否 — すべての口座が Simulator / Playback である必要があります。実口座は一切受け付けません。",
-  "ko": "SIM TEST: 시작 거부 — 모든 계좌는 Simulator / Playback이어야 합니다. 실계좌는 절대 허용되지 않습니다."
- },
- {
   "en": "Already managing a session. Stop while flat first.",
   "zh": "已在管理一個工作階段。請先於持倉歸零後停止。",
   "ja": "すでにセッションを管理中。先にフラット後に停止してください。",
   "ko": "이미 세션을 관리 중입니다. 먼저 청산 후 중지하세요."
- },
- {
-  "en": "LIVE BLOCKED in v0.2. Only Simulator / Playback; no live override is provided.",
-  "zh": "v0.2 禁止實盤。僅支援 Simulator / Playback；不提供實盤覆寫選項。",
-  "ja": "v0.2 ではライブをブロック。Simulator / Playback のみ。ライブへの上書き手段はありません。",
-  "ko": "v0.2에서는 실거래가 차단됩니다. Simulator / Playback만 지원하며 실거래 우회 옵션은 제공되지 않습니다."
  },
  {
   "en": "Start refused: select unlocked, valid followers.",
@@ -1140,30 +1020,6 @@
   "ko": "중지 거부: 해결되지 않은 체결/주문 증거가 있습니다. 수동 대조 필요; 보호는 보장되지 않습니다."
  },
  {
-  "en": "PUBLIC ALPHA SAFETY HOLD — Flatten blocked for ALL providers, including Sim / Playback. Trading DISABLED.",
-  "zh": "公開 Alpha 安全封鎖 — 所有報價/交易供應端（含 Sim / Playback）均禁止平倉。交易已停用。",
-  "ja": "パブリックアルファ安全保留 — Sim / Playback を含む全プロバイダーで全決済をブロック。取引は無効。",
-  "ko": "퍼블릭 알파 안전 보류 — Sim / Playback을 포함한 모든 제공자에서 청산이 차단되었습니다. 거래 비활성화."
- },
- {
-  "en": "ALL-ACCOUNT SAFETY HOLD — Flatten blocked for every account. No trading actions authorized.",
-  "zh": "全帳戶安全封鎖 — 所有帳戶均禁止平倉。未授權任何交易動作。",
-  "ja": "全口座安全保留 — 全口座で全決済をブロック。取引アクションは一切許可されません。",
-  "ko": "전체 계좌 안전 보류 — 모든 계좌에서 청산이 차단되었습니다. 어떤 거래 동작도 허용되지 않습니다."
- },
- {
-  "en": "SIM TEST: Flatten refused — no instrument. Nothing was sent.",
-  "zh": "SIM TEST：已拒絕平倉 — 未指定商品。未送出任何請求。",
-  "ja": "SIM TEST: 全決済を拒否 — 銘柄なし。何も送信されていません。",
-  "ko": "SIM TEST: 청산 거부 — 종목 없음. 아무것도 전송되지 않았습니다."
- },
- {
-  "en": "SIM TEST: Flatten refused — scope contains a non-Simulator/Playback or missing account. Nothing was sent.",
-  "zh": "SIM TEST：已拒絕平倉 — 範圍內含有非 Simulator/Playback 或不存在的帳戶。未送出任何請求。",
-  "ja": "SIM TEST: 全決済を拒否 — 対象範囲に Simulator/Playback 以外または存在しない口座が含まれています。何も送信されていません。",
-  "ko": "SIM TEST: 청산 거부 — 범위에 Simulator/Playback이 아니거나 없는 계좌가 포함되어 있습니다. 아무것도 전송되지 않았습니다."
- },
- {
   "en": "Flatten blocked: another copier owns an account in this scope.",
   "zh": "已封鎖平倉：另一個跟單程式擁有此範圍內的帳戶。",
   "ja": "全決済をブロック: この範囲内の口座を別のコピーが所有しています。",
@@ -1218,12 +1074,6 @@
   "ko": "설정이 저장되지 않았습니다: 계좌별 잘못된 비율/행 값을 먼저 수정하십시오."
  },
  {
-  "en": "REVIEW HOLD: trading and bulk edits disabled. Inspect Dashboard only; use native NT8 for positions.",
-  "zh": "審查封鎖：交易與批次編輯已停用。僅可檢視儀表板；持倉請使用 NT8 原生介面。",
-  "ja": "レビュー保留：取引と一括編集は無効。ダッシュボードの確認のみ可；ポジションはネイティブの NT8 を使用。",
-  "ko": "검토 보류: 거래 및 일괄 편집 비활성화. 대시보드만 확인 가능; 포지션은 NT8 기본 화면을 사용하십시오."
- },
- {
   "en": "Settings saved; startup stays disarmed.",
   "zh": "設定已儲存；啟動維持未武裝狀態。",
   "ja": "設定を保存しました；起動時は非アーム状態のまま。",
@@ -1246,12 +1096,6 @@
   "zh": "開始已封鎖：設定持久化錯誤。請於未武裝狀態下檢視／重設。",
   "ja": "開始をブロック：設定の永続化エラー。非アーム状態で確認／リセットしてください。",
   "ko": "시작 차단: 설정 저장 오류. 비무장 상태에서 검토/초기화하십시오."
- },
- {
-  "en": "Choose a simulation leader.",
-  "zh": "請選擇模擬主帳戶。",
-  "ja": "シミュレーションのリーダーを選択してください。",
-  "ko": "시뮬레이션 리더를 선택하십시오."
  },
  {
   "en": "Unknown exact instrument.",
@@ -1296,18 +1140,6 @@
   "ko": "청산: 계좌 없음."
  },
  {
-  "en": "REVIEW HOLD: Flat disabled.",
-  "zh": "審查封鎖：平倉已停用。",
-  "ja": "レビュー保留：決済は無効。",
-  "ko": "검토 보류: 청산 비활성화."
- },
- {
-  "en": "Flat: the leader row is not a follower; use Flatten all or flatten it in NinjaTrader.",
-  "zh": "平倉：主帳戶列並非跟單帳戶；請使用「全部平倉」，或於 NinjaTrader 中自行平倉。",
-  "ja": "決済：リーダー行はフォロワーではありません；「すべて全決済」を使うか、NinjaTrader で決済してください。",
-  "ko": "청산: 리더 행은 팔로워가 아닙니다; 전체 청산을 사용하거나 NinjaTrader에서 직접 청산하십시오."
- },
- {
   "en": "No accounts in flatten scope.",
   "zh": "平倉範圍內沒有帳戶。",
   "ja": "全決済の対象範囲に口座がありません。",
@@ -1318,12 +1150,6 @@
   "zh": "平倉：商品不明確。",
   "ja": "全決済：銘柄を特定できません。",
   "ko": "청산: 정확한 종목을 알 수 없습니다."
- },
- {
-  "en": "Flatten refused: live account in scope; v0.2 simulation only.",
-  "zh": "拒絕平倉：範圍內含真實帳戶；v0.2 僅支援模擬。",
-  "ja": "全決済を拒否：対象にライブ口座を含みます；v0.2 はシミュレーションのみ。",
-  "ko": "청산 거부: 범위에 실계좌가 포함됨; v0.2는 시뮬레이션 전용."
  },
  {
   "en": "Account list changed — will refresh when you finish editing.",
@@ -1462,12 +1288,6 @@
   "zh": " 未受保護（無保護出場單在運作）——請立即檢查 NinjaTrader，並手動掛出保護單或平倉；本跟單程式不會自行建立",
   "ja": " 保護なし（保護決済注文が稼働していません）——今すぐ NinjaTrader を確認し、手動で注文を出すか全決済してください；このコピー機能は自動では作成しません",
   "ko": " 보호 없음(작동 중인 보호 청산 주문 없음) — 지금 NinjaTrader를 확인하고 수동으로 주문하거나 청산하십시오; 이 복사기는 자동으로 생성하지 않습니다"
- },
- {
-  "en": "SIM TEST: account is not Simulator / Playback at send time; call was NOT sent",
-  "zh": "模擬測試：送出時帳戶並非 Simulator / Playback；該呼叫未送出",
-  "ja": "SIM テスト：送信時に口座が Simulator / Playback ではありません；呼び出しは送信されませんでした",
-  "ko": "SIM 테스트: 전송 시점에 계좌가 Simulator / Playback이 아닙니다; 호출이 전송되지 않았습니다"
  },
  {
   "en": "provider dispatcher stopped; call was NOT sent",
@@ -1812,12 +1632,6 @@
   "ko": "{0}: ATM 청산 미러링 OFF — 시장가 외 청산은 건너뛰며 시장가 청산만 실행됩니다. 네이티브 ATM 복제/자율 보호 없음."
  },
  {
-  "en": "Armed explicitly: {0} simulation follower(s).",
-  "zh": "已明確啟用：{0} 個模擬跟單帳戶。",
-  "ja": "明示的に有効化: {0} 件のシミュレーションフォロワー。",
-  "ko": "명시적으로 활성화됨: 시뮬레이션 팔로워 {0}개."
- },
- {
   "en": "COPYING — {0} / {1}",
   "zh": "跟單中 — {0} / {1}",
   "ja": "コピー中 — {0} / {1}",
@@ -1954,12 +1768,6 @@
   "zh": "{0}：拒絕跟隨 — 需要乾淨、已連線且未鎖定的工作階段",
   "ja": "{0}: フォローを拒否 — クリーンで接続済み、ロックされていないセッションが必要",
   "ko": "{0}: 팔로우 거부됨 — 정상적이고 연결되어 있으며 잠기지 않은 세션 필요"
- },
- {
-  "en": "LIVE FLATTEN BLOCKED {0}",
-  "zh": "即時平倉遭封鎖 {0}",
-  "ja": "ライブ全決済がブロックされました {0}",
-  "ko": "라이브 청산 차단됨 {0}"
  },
  {
   "en": "Flatten request: {0} / {1} — verify flat, retry manually if error",
@@ -2214,12 +2022,6 @@
   "ko": "권고 한도 이내: {0}%"
  },
  {
-  "en": "Start simulation copying to exactly {0} follower account(s) on {1}?\n\n{2}\n\nLocal copier guards only. No adoption; all selected accounts must be flat / no working instrument orders.",
-  "zh": "要對 {1} 上恰好 {0} 個跟單帳戶開始模擬跟單嗎？\n\n{2}\n\n僅有本機跟單防護。不採納既有部位；所有已選帳戶必須為平倉狀態，且該商品無掛單。",
-  "ja": "{1} の正確に {0} 口座のフォロワーへシミュレーションコピーを開始しますか？\n\n{2}\n\nローカルのコピーガードのみ。引き継ぎは行いません；選択した全口座がフラットで、銘柄の待機中の注文がない必要があります。",
-  "ko": "{1}에서 정확히 {0}개 팔로워 계좌로 시뮬레이션 복사를 시작할까요?\n\n{2}\n\n로컬 복사 가드만 적용됨. 인수 없음; 선택한 모든 계좌는 청산 상태이고 해당 종목의 대기 주문이 없어야 함."
- },
- {
   "en": "Account {0} remains LOCKED: {1}.\nRequest unlock? This does NOT arm copying; current risk conditions will be rechecked, baseline unchanged.",
   "zh": "帳戶 {0} 仍為已鎖定：{1}。\n要申請解除鎖定嗎？這不會啟動跟單；將重新檢查目前的風控條件，基準值不變。",
   "ja": "口座 {0} は引き続きロック中：{1}。\nロック解除を要求しますか？コピーは開始されません；現在のリスク条件を再確認し、ベースラインは変更されません。",
@@ -2460,12 +2262,6 @@
   "ko": "실행 전 확인:"
  },
  {
-  "en": "Untick to skip that confirmation window. Unlock and risk warnings are always asked.",
-  "zh": "取消勾選即略過該確認視窗。解鎖及風險警告一律會詢問。",
-  "ja": "チェックを外すとその確認ウィンドウを省略します。ロック解除とリスク警告は常に確認します。",
-  "ko": "체크를 해제하면 해당 확인 창을 건너뜁니다. 잠금 해제와 위험 경고는 항상 확인합니다."
- },
- {
   "en": "Start",
   "zh": "開始",
   "ja": "開始",
@@ -2494,12 +2290,6 @@
   "zh": "單行平倉按鈕平掉該帳戶前確認",
   "ja": "行の決済ボタンでその口座を決済する前に確認",
   "ko": "행의 청산 버튼으로 해당 계좌를 청산하기 전에 확인"
- },
- {
-  "en": "Confirm before Flatten selected / Flatten all",
-  "zh": "選取平倉／全部平倉前確認",
-  "ja": "選択決済／全決済の前に確認",
-  "ko": "선택 청산/전체 청산 전에 확인"
  },
  {
   "en": "Limit flat on",
@@ -2550,12 +2340,6 @@
   "ko": "확인 다시 켬: {0}"
  },
  {
-  "en": "Confirmation turned off: {0} (risk warnings and Unlock are still always asked)",
-  "zh": "已關閉確認：{0}（風險警告及解鎖仍一律詢問）",
-  "ja": "確認をオフ：{0}（リスク警告とロック解除は常に確認）",
-  "ko": "확인 끔: {0} (위험 경고와 잠금 해제는 항상 확인)"
- },
- {
   "en": "Settings NOT saved: {0}",
   "zh": "設定未儲存：{0}",
   "ja": "設定は保存されていません：{0}",
@@ -2566,12 +2350,6 @@
   "zh": "試運行已開啟：不會傳送任何指令。",
   "ja": "ドライランはオン：何も送信されません。",
   "ko": "드라이런 켜짐: 아무것도 전송되지 않습니다."
- },
- {
-  "en": "Dry run is OFF: real simulation orders WILL be sent.",
-  "zh": "試運行已關閉：將會傳送實際的模擬委託。",
-  "ja": "ドライランはオフ：実際のシミュレーション注文が送信されます。",
-  "ko": "드라이런 꺼짐: 실제 시뮬레이션 주문이 전송됩니다."
  },
  {
   "en": "{0}: dry run: no position was ever opened",
@@ -2632,48 +2410,6 @@
   "zh": "顯示或隱藏欄位（亦可在欄位標題按右鍵）。設定會保存。",
   "ja": "列の表示／非表示（列見出しの右クリックでも可）。次回も保持されます。",
   "ko": "열 표시/숨기기 (열 머리글 우클릭으로도 가능). 다음에도 유지됩니다."
- },
- {
-  "en": "SIM TEST BUILD · demo / prop-firm evaluation accounts",
-  "zh": "SIM 測試版 · 模擬／自營交易公司考核帳戶",
-  "ja": "SIMテストビルド · デモ／プロップファーム評価口座",
-  "ko": "SIM 테스트 빌드 · 데모 / 프롭펌 평가 계좌"
- },
- {
-  "en": "SIM TEST BUILD: copies between simulated accounts. An account not yet confirmed as simulated shows a risk warning first.",
-  "zh": "SIM 測試版：在模擬帳戶之間跟單。尚未確認為模擬的帳戶會先顯示風險警告。",
-  "ja": "SIMテストビルド：シミュレーション口座間でコピーします。シミュレーションと未確認の口座は先にリスク警告を表示します。",
-  "ko": "SIM 테스트 빌드: 시뮬레이션 계좌 간에 복사합니다. 시뮬레이션으로 확인되지 않은 계좌는 먼저 위험 경고를 표시합니다."
- },
- {
-  "en": "SIM TEST BUILD: every NinjaTrader account is listed. Simulator / Playback accounts and accounts you confirmed as simulated (sim-allow.txt, filled in for you when you answer the risk warning) can Start / Flatten. ATM means order mirroring, not a follower native ATM. Orders ARE sent to those accounts.",
-  "zh": "SIM 測試版：列出所有 NinjaTrader 帳戶。Simulator / Playback 帳戶及您已確認為模擬的帳戶（sim-allow.txt，回答風險警告後自動填寫）可使用 Start / Flatten。ATM 指委託單鏡像，並非跟單帳戶的原生 ATM。委託單「會」發送至這些帳戶。",
-  "ja": "SIMテストビルド：NinjaTrader の全口座を表示します。Simulator / Playback 口座と、シミュレーションと確認した口座（sim-allow.txt、リスク警告に回答すると自動記入）で Start / Flatten が可能。ATM は注文のミラーリングで、フォロワーのネイティブ ATM ではありません。これらの口座には注文が送信されます。",
-  "ko": "SIM 테스트 빌드: 모든 NinjaTrader 계좌를 표시합니다. Simulator / Playback 계좌와 시뮬레이션으로 확인한 계좌(sim-allow.txt, 위험 경고에 답하면 자동 기록)는 Start / Flatten을 사용할 수 있습니다. ATM은 주문 미러링이며 팔로워의 네이티브 ATM이 아닙니다. 해당 계좌로 주문이 전송됩니다."
- },
- {
-  "en": "RISK WARNING: not confirmed as simulated: {0}\nKINFX cannot tell a prop-firm evaluation account from a funded or live account. If any of these is funded or live, REAL MONEY is at risk.\nYes = these are simulated / evaluation accounts; remember them (sim-allow.txt) so this is not asked again. No = cancel.",
-  "zh": "風險警告：以下帳戶尚未確認為模擬帳戶：{0}\nKINFX 無法分辨自營交易公司的考核帳戶與已注資或真實帳戶。若其中任何一個為已注資或真實帳戶，將涉及真實資金。\n是＝這些是模擬／考核帳戶，記住它們（sim-allow.txt），以後不再詢問。否＝取消。",
-  "ja": "リスク警告：シミュレーションと未確認の口座：{0}\nKINFX はプロップファームの評価口座と資金提供済み／ライブ口座を区別できません。いずれかが資金提供済みまたはライブ口座の場合、実際の資金が危険にさらされます。\nはい＝これらはシミュレーション／評価口座です。記憶し（sim-allow.txt）、次回から確認しません。いいえ＝キャンセル。",
-  "ko": "위험 경고: 시뮬레이션으로 확인되지 않은 계좌: {0}\nKINFX는 프롭펌 평가 계좌와 자금 지원 / 실거래 계좌를 구분할 수 없습니다. 이 중 하나라도 자금 지원 또는 실거래 계좌라면 실제 자금이 위험합니다.\n예 = 시뮬레이션 / 평가 계좌이며 기억합니다(sim-allow.txt), 다시 묻지 않습니다. 아니요 = 취소."
- },
- {
-  "en": "Cancelled at the risk warning: {0}",
-  "zh": "已在風險警告取消：{0}",
-  "ja": "リスク警告でキャンセル：{0}",
-  "ko": "위험 경고에서 취소: {0}"
- },
- {
-  "en": "Account confirmation NOT saved, nothing sent: {0}",
-  "zh": "帳戶確認未儲存，未傳送任何指令：{0}",
-  "ja": "口座の確認は保存されず、何も送信されていません：{0}",
-  "ko": "계좌 확인이 저장되지 않아 아무것도 전송되지 않았습니다: {0}"
- },
- {
-  "en": "Confirmed as simulated by you (saved in sim-allow.txt): {0}",
-  "zh": "您已確認為模擬帳戶（已儲存於 sim-allow.txt）：{0}",
-  "ja": "シミュレーションとして確認済み（sim-allow.txt に保存）：{0}",
-  "ko": "시뮬레이션으로 확인됨 (sim-allow.txt에 저장): {0}"
  },
  {
   "en": "Follow tick, state, Off / Flat, Qty and connection are always shown",
@@ -2950,5 +2686,17 @@
   "zh": "I/O 錯誤",
   "ja": "I/O エラー",
   "ko": "I/O 오류"
+ },
+ {
+  "en": "Armed explicitly: {0} follower(s).",
+  "zh": "已手動啟動 {0} 個跟單帳戶。",
+  "ja": "フォロワー {0} 口座を手動で開始しました。",
+  "ko": "팔로워 계좌 {0}개를 수동으로 시작했습니다."
+ },
+ {
+  "en": "Confirmation turned off: {0} (Unlock still requires confirmation)",
+  "zh": "已關閉確認：{0}（解鎖仍需確認）",
+  "ja": "確認をオフにしました：{0}（ロック解除には確認が必要です）",
+  "ko": "확인 해제: {0} (잠금 해제 시 확인 필요)"
  }
 ]

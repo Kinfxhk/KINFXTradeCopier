@@ -102,7 +102,7 @@ public static class BulkUiTests {
   }
  }
  static void PlainCheckBoxesStayDark(){
-  // Live (RO) / Grp / Dry run (Risk tab) used WPF's default CheckBox template: a pure-white square in NinjaTrader's dark window, in every state.
+  // Grp / Dry run (Risk tab) used WPF's default CheckBox template: a pure-white square in NinjaTrader's dark window, in every state.
   var v=Fresh();
   var key=(DependencyPropertyKey)typeof(UIElement).GetField("IsMouseOverPropertyKey",System.Reflection.BindingFlags.Static|System.Reflection.BindingFlags.NonPublic).GetValue(null);
   v.Sections.SelectedIndex=1;Layout(v);   // Sections holds Copy, Risk, Logs (the Dashboard title tab is outside it)
@@ -110,11 +110,11 @@ public static class BulkUiTests {
   var boxes=new System.Collections.Generic.List<CheckBox>();
   Action<DependencyObject> walk=null;walk=d=>{int n=System.Windows.Media.VisualTreeHelper.GetChildrenCount(d);for(int i=0;i<n;i++){var c=System.Windows.Media.VisualTreeHelper.GetChild(d,i);var cb=c as CheckBox;if(cb!=null&&cb.ActualWidth>5&&!boxes.Contains(cb)&&cb.Content is string)boxes.Add(cb);walk(c);}};
   walk(v);
-  Check(boxes.Count>=3,"found Live (RO), Grp and Dry run among the Risk tab check boxes ("+boxes.Count+")");
-  Check((DashboardSafety.ListAllAccounts?v.ShowLive.Visibility==Visibility.Collapsed:boxes.Contains(v.ShowLive))&&boxes.Contains(v.DryRunBox),"the walk reaches Dry run; Live (RO) is hidden when every account is listed");
+  Check(boxes.Count>=2,"found Grp and Dry run among the Risk tab check boxes ("+boxes.Count+")");
+  Check(boxes.Contains(v.DryRunBox),"standard Dry run switch");
   foreach(var b in boxes){
    string name=""+b.Content;
-   // Live (RO) is disabled in a fresh view: enable it first, otherwise normal/hover/ticked would only ever measure the disabled look.
+   // Enable demo controls while measuring their normal, hover and ticked styles.
    bool was=b.IsEnabled;b.IsEnabled=true;
    int normal=WhitePx(b);b.SetValue(key,true);int hover=WhitePx(b);b.ClearValue(key);
    b.IsChecked=true;Layout(v);int ticked=WhitePx(b);b.IsChecked=false;Layout(v);
@@ -417,7 +417,7 @@ public static class BulkUiTests {
   v.Editable(false);Check(!b.IsEnabled,"disabled while a session is attached");
   var d=Fresh();d.Sections.SelectedIndex=3;Layout(d);var db=UnlockAllButton(d);Check(db!=null,"demo view has the button too");var ds=new System.Collections.Generic.List<string>();d.Command=c=>ds.Add(c);
   db.RaiseEvent(new RoutedEventArgs(System.Windows.Controls.Primitives.ButtonBase.ClickEvent));Check(ds.Count==0,"demo view never sends a command");
-  Check(!v.StartButton.IsEnabled||DashboardSafety.CanExecute("start"),"Start unchanged by the button");
+  Check(!v.StartButton.IsEnabled,"Start unchanged by the button");
  }
  static void LockedCountIgnoresLeaderAndNeverBlocksUi(){
   var v=Fresh();v.Rows[0].Latch.Locked=true;v.Rows[0].Latch.Reason="leader row";v.Rows[0].Changed();v.UpdateCards();

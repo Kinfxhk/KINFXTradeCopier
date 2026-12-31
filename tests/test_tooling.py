@@ -79,10 +79,8 @@ class RunnerTests(unittest.TestCase):
         self.assertGreaterEqual(len(declared), 12)
         for name in ('SettingsWarnings', 'WorkerRetention', 'DivergencePolicy', 'BulkAmount'):
             self.assertIn(name, m.case_names(risk))
-        self.assertTrue(hasattr(m, 'pure_extra_source'), 'original risk Main UI hold assertions need an independent case')
-        self.assertIn('DashboardCommandsRemainHeld', m.pure_extra_source())
         independent = (ROOT / 'tests/EngineIndependentReview.cs').read_text(encoding='utf-8')
-        self.assertIn('ProductionAllProvidersCannotEnable', m.case_names(independent))
+        self.assertIn('StandardBuildAllowsAllConnectedProviders', m.case_names(independent))
 
     def test_failed_process_is_not_always_an_engine_assertion(self):
         m = tooling()

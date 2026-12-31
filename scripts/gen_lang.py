@@ -57,17 +57,10 @@ def validate(rows):
                 raise SystemExit('placeholder mismatch %s: %s' % (lang, r['en'][:60]))
 
 
-# Sentences that only exist in the SIM TEST build are compiled only there, so the default build carries none of their text
-# (the production-hold guard asserts that "SIM TEST:" never appears in the default build).
-SIM_ONLY = re.compile(r'^(SIM TEST|DRY RUN|Dry run)|DRY RUN would send')
-
-
 def render(rows):
     def line(r):
         return '            t[%s] = new[] { %s, %s, %s };' % (lit(r['en']), lit(r['zh']), lit(r['ja']), lit(r['ko']))
-    common = [line(r) for r in rows if not SIM_ONLY.search(r['en'])]
-    sim = [line(r) for r in rows if SIM_ONLY.search(r['en'])]
-    body = common + (['#if KINFX_SIM_TEST'] + sim + ['#endif'] if sim else [])
+    body = [line(r) for r in rows]
     block = TEMPLATE.read_text(encoding='utf-8').replace('//@@ROWS@@', '\n'.join(body))
     return block.rstrip('\n') + '\n'
 

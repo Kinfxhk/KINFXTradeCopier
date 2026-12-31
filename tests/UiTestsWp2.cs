@@ -50,14 +50,14 @@ public static class UiTestsWp2 {
     bool inside=false;for(var a=(DependencyObject)unlock;a!=null;a=System.Windows.Media.VisualTreeHelper.GetParent(a))if(a==banner){inside=true;break;}
     BulkUiTests.Check(inside,"unlockAll lives inside the banner");
     v.Sections.SelectedIndex=0;BulkUiTests.Layout(v);
-    var fs=Find<Button>(v,"flattenSelected");var fa=Find<Button>(v,"flattenAll");
+    var fs=Find<Button>(v,"flattenSelected");var fa=Find<Button>(v,"flattenManaged");
     BulkUiTests.Check(fs!=null&&fa!=null,"flatten buttons live on the monitor tab");
-    BulkUiTests.Check(fs.IsEnabled==DashboardSafety.CanExecute("flattenSelected"),"flattenSelected follows CanExecute");
-    BulkUiTests.Check(fa.IsEnabled==DashboardSafety.CanExecute("flattenAll"),"flattenAll follows CanExecute");
+    BulkUiTests.Check(fs.IsEnabled,"flattenSelected is available when stopped");
+    BulkUiTests.Check(!fa.IsEnabled,"flattenManaged requires an attached session");
     // Independent review: moving to text buttons put Flatten into editButtons, so Start disabled it. Emergency flatten must survive attach.
     v.Editable(false);BulkUiTests.Layout(v);
-    BulkUiTests.Check(fs.IsEnabled==DashboardSafety.CanExecute("flattenSelected"),"flattenSelected still follows CanExecute while attached");
-    BulkUiTests.Check(fa.IsEnabled==DashboardSafety.CanExecute("flattenAll"),"flattenAll still follows CanExecute while attached");
+    BulkUiTests.Check(fs.IsEnabled,"flattenSelected remains available while attached");
+    BulkUiTests.Check(fa.IsEnabled,"flattenManaged is available while attached");
   }
   static void BulkSectionAppliesOnSettingsTab(){
     var v=BulkUiTests.Fresh();v.Sections.SelectedIndex=1;BulkUiTests.Layout(v);
@@ -346,10 +346,9 @@ public static class UiTestsWp2 {
   static void ResumeAndRefollowControls(){
     var v=new DashboardView(false);v.Editable(true);BulkUiTests.Layout(v);var cmds=new System.Collections.Generic.List<string>();v.Command=c=>cmds.Add(c); // non-demo: the demo view never forwards
     BulkUiTests.Check(v.ResumeButton!=null&&v.ResumeButton.Visibility!=Visibility.Visible,"resume hidden by default");
-    bool canResume=DashboardSafety.CanExecute("resume");
-    v.ShowResume(true);BulkUiTests.Layout(v);BulkUiTests.Check(v.ResumeButton.Visibility==Visibility.Visible&&v.ResumeButton.IsEnabled==canResume,"resume shown while resumable; enabled only where the build allows it");
+    v.ShowResume(true);BulkUiTests.Layout(v);BulkUiTests.Check(v.ResumeButton.Visibility==Visibility.Visible&&v.ResumeButton.IsEnabled,"resume shown while resumable; enabled only where the build allows it");
     v.ResumeButton.RaiseEvent(new RoutedEventArgs(System.Windows.Controls.Primitives.ButtonBase.ClickEvent));
-    BulkUiTests.Check(canResume?(cmds.Count==1&&cmds[0]=="resume"):cmds.Count==0,"resume sends only the resume command (none under the review hold)");
+    BulkUiTests.Check(cmds.Count==1&&cmds[0]=="resume","resume sends only the resume command");
     cmds.Clear();cmds.Add("resume");
     v.ShowResume(false);BulkUiTests.Check(v.ResumeButton.Visibility!=Visibility.Visible,"hidden again");
     BulkUiTests.Check(v.RefollowButton!=null&&!v.RefollowButton.IsEnabled,"re-follow disabled with nothing closed");

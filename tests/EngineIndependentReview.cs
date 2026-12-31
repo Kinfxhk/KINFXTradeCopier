@@ -87,7 +87,7 @@ class EngineSafetyTests {
 
  static void SilentFlattenThrowBlocksNewExit(){var l=Acc("flatten ambiguous l");var a=Acc("flatten ambiguous a");using(var e=Arm(l,a)){l.Emit(LeaderOrder(l,NinjaTrader.Cbi.OrderAction.Buy));Drain(e);Fill(a,2);Drain(e);a.ThrowFlatten=true;a.SilentAcceptedFlatten=true; // timeout after silent provider accept, neither order collection nor callback exposes close yet.
 
- e.Flatten(new[]{a},inst);Drain(e);l.Emit(LeaderOrder(l,NinjaTrader.Cbi.OrderAction.Sell,"ambiguous close"));Drain(e);Console.WriteLine("Flatten threw without order evidence: newExitSubmits="+(a.Submits-1)+" flattening="+Follower(e).Flattening+" locked="+Follower(e).Latch.Locked);bool prevented=a.Submits==1&&Follower(e).Flattening;
+ e.Flatten(new[]{a},inst,e.Mode);Drain(e);l.Emit(LeaderOrder(l,NinjaTrader.Cbi.OrderAction.Sell,"ambiguous close"));Drain(e);Console.WriteLine("Flatten threw without order evidence: newExitSubmits="+(a.Submits-1)+" flattening="+Follower(e).Flattening+" locked="+Follower(e).Latch.Locked);bool prevented=a.Submits==1&&Follower(e).Flattening;
 
  if(a.Submits>1){var mirrored=a.Orders[1];mirrored.Filled=2;mirrored.OrderState=NinjaTrader.Cbi.OrderState.Filled;a.Positions.Clear();a.Emit(mirrored);Drain(e);var hidden=a.LastFlattenClose;hidden.Filled=2;hidden.OrderState=NinjaTrader.Cbi.OrderState.Filled;a.Positions.Add(new NinjaTrader.Cbi.Position{Instrument=inst,Quantity=2,MarketPosition=NinjaTrader.Cbi.MarketPosition.Short});a.Emit(hidden);Drain(e);Console.WriteLine("silent accepted Flatten + mirror both Sell2 => synthetic position="+CopierEngine.Position(a,inst));}
 
@@ -109,11 +109,20 @@ class EngineSafetyTests {
 
  static void QuantityDivergenceVisibleAfterExistingRiskLatch(){var l=Acc("latched quantity l");var a=Acc("latched quantity a");AccountTelemetry latest=null;using(var e=Arm(l,a,t=>latest=t)){l.Emit(LeaderOrder(l,NinjaTrader.Cbi.OrderAction.Buy,"",4));Drain(e);Fill(a,2);Drain(e);a.AsyncCancel=true;a.Pnl=100;e.Poll();Drain(e);Check(latest.Locked,"target latch before terminal divergence");a.Orders[0].OrderState=NinjaTrader.Cbi.OrderState.Filled;a.Emit(a.Orders[0]);Drain(e);e.Poll();Drain(e);Check(latest.Reason.Contains("expected=4")&&latest.Reason.Contains("observed=2")&&a.Submits==1,"an existing durable risk latch must not hide terminal expected/observed divergence; no chase");}}
 
- static void ExplicitManualFlatReconciliationAvailable(){var l=Acc("external flatten l");var a=Acc("external flatten a");using(var e=Arm(l,a)){l.Emit(LeaderOrder(l,NinjaTrader.Cbi.OrderAction.Buy));Drain(e);Fill(a,2);Drain(e);a.NoopFlatten=true;e.Flatten(new[]{a},inst);Drain(e);var close=LeaderOrder(a,NinjaTrader.Cbi.OrderAction.Sell);close.OrderState=NinjaTrader.Cbi.OrderState.Filled;close.Filled=2;a.Orders.Add(close);a.Positions.Clear();a.Emit(close);Drain(e);e.Poll();Drain(e);Console.WriteLine("external flatten terminal confirmed position=0 owned="+OnlyEntry(e).ObservedFilled+" canClose="+e.CanClose()+" flattening="+Follower(e).Flattening);e.AcknowledgeFlattenAbandoned(a.Name);Drain(e);Check(Follower(e).Flattening&&!e.CanClose(),"normal abandonment cannot confirm flat / clear risk latch");
+ static void ExplicitManualFlatReconciliationAvailable(){var l=Acc("external flatten l");var a=Acc("external flatten a");using(var e=Arm(l,a)){l.Emit(LeaderOrder(l,NinjaTrader.Cbi.OrderAction.Buy));Drain(e);Fill(a,2);Drain(e);a.NoopFlatten=true;e.Flatten(new[]{a},inst,e.Mode);Drain(e);var close=LeaderOrder(a,NinjaTrader.Cbi.OrderAction.Sell);close.OrderState=NinjaTrader.Cbi.OrderState.Filled;close.Filled=2;a.Orders.Add(close);a.Positions.Clear();a.Emit(close);Drain(e);e.Poll();Drain(e);Console.WriteLine("external flatten terminal confirmed position=0 owned="+OnlyEntry(e).ObservedFilled+" canClose="+e.CanClose()+" flattening="+Follower(e).Flattening);e.AcknowledgeFlattenAbandoned(a.Name);Drain(e);Check(Follower(e).Flattening&&!e.CanClose(),"normal abandonment cannot confirm flat / clear risk latch");
 
- var seam=typeof(CopierEngine).GetMethod("AcknowledgeFlattenConfirmed");Check(seam!=null,"explicit manual verified-flat reconciliation path is missing; do not auto-clear latches");}}
+ Thread.Sleep(3150);e.AcknowledgeFlattenConfirmed(a.Name);Drain(e);Check(!Follower(e).Flattening&&e.CanClose()&&!Follower(e).Following,"manual verified flat leaves account OFF");}}
 
- static void ProductionAllProvidersCannotEnable(){foreach(var provider in new[]{NinjaTrader.Cbi.Provider.Simulator,NinjaTrader.Cbi.Provider.Playback,NinjaTrader.Cbi.Provider.Live}){var l=Acc("all hold l "+provider);var a=Acc("all hold a "+provider);l.Provider=provider;a.Provider=provider;using(var e=new CopierEngine(s=>{},t=>{},(b,s)=>{},(n,r)=>{})){e.Start(l,inst,new[]{Tuple.Create(a,new RiskSettings{MaxContracts=10},new RiskLatch())});Drain(e);e.SetFollowing(a.Name,true);e.Flatten(new[]{a,l},inst);Drain(e);Check(!e.Attached&&!e.EntriesArmed&&a.Flattens==0&&l.Flattens==0&&a.Submits==0,"ordinary compilation cannot arm or flatten any provider");Check(new[]{"start","flattenSelected","flattenAll","batch"}.All(c=>!DashboardSafety.CanExecute(c)),"all UI trading gates held");Console.WriteLine("provider="+provider+" attached=false submits=0 flattens=0");}}}
+ static void StandardBuildAllowsAllConnectedProviders(){
+  foreach(var p in new[]{NinjaTrader.Cbi.Provider.Simulator,NinjaTrader.Cbi.Provider.Playback,NinjaTrader.Cbi.Provider.Live}){
+   var l=Acc("leader "+p);var a=Acc("follower "+p);l.Provider=a.Provider=p;
+   using(var e=Arm(l,a)){
+    l.Emit(LeaderOrder(l,NinjaTrader.Cbi.OrderAction.Buy));Drain(e);Check(a.Submits==1,"standard copy "+p);
+    Fill(a,2);Drain(e);e.FlattenManagedFollowers(e.Mode,true);Drain(e);
+    Check(a.Flattens==1&&l.Flattens==1,"explicit leader and follower flatten "+p);
+   }
+  }
+ }
 
 
 
@@ -138,5 +147,39 @@ class EngineSafetyTests {
  static void FollowerEventIdentityReplacement(bool exit){var l=Acc("follower payload "+exit+" l");var a=Acc("follower payload "+exit+" a");a.AsyncCancel=true;using(var e=Arm(l,a)){l.Emit(LeaderOrder(l,NinjaTrader.Cbi.OrderAction.Buy,"",4));Drain(e);if(exit){Fill(a,4);Drain(e);l.Emit(LeaderOrder(l,NinjaTrader.Cbi.OrderAction.Sell,"exit identity",4));Drain(e);}var x=AllLinks(e).Single(z=>z.Exit==exit);x.Order.OrderId="wrapper-one";a.EmitCaptured(x.Order,NinjaTrader.Cbi.OrderState.Working,4,0,"event-follower");Drain(e);Check(x.ProviderId=="event-follower","initial follower identity is event payload");var rep=LeaderOrder(a,exit?NinjaTrader.Cbi.OrderAction.Sell:NinjaTrader.Cbi.OrderAction.Buy,"",4);rep.OrderId="wrapper-two";rep.Filled=2;rep.OrderState=NinjaTrader.Cbi.OrderState.PartFilled;lock(a.Orders){a.Orders[a.Orders.IndexOf(x.Order)]=rep;}a.Positions.Clear();a.Positions.Add(new NinjaTrader.Cbi.Position{Instrument=inst,Quantity=2,MarketPosition=NinjaTrader.Cbi.MarketPosition.Long});a.EmitCaptured(rep,NinjaTrader.Cbi.OrderState.PartFilled,4,2,"event-follower");Drain(e);Check(x.Order==rep&&x.Wrappers.Contains(rep)&&x.ProviderId=="event-follower"&&x.ObservedFilled==2&&!x.Follower.Latch.Locked,"replacement event identity preserves one owned link / evidence");}}
  static void FollowerKnownToBlankRetainsFillAndLocks(){var l=Acc("follower blank payload l");var a=Acc("follower blank payload a");a.AsyncCancel=true;using(var e=Arm(l,a)){l.Emit(LeaderOrder(l,NinjaTrader.Cbi.OrderAction.Buy,"",4));Drain(e);var x=OnlyEntry(e);x.Order.OrderId="future-wrapper";a.EmitCaptured(x.Order,NinjaTrader.Cbi.OrderState.Working,4,0,"event-known");Drain(e);x.Order.Filled=2;x.Order.OrderState=NinjaTrader.Cbi.OrderState.PartFilled;a.EmitCaptured(x.Order,NinjaTrader.Cbi.OrderState.PartFilled,4,2,null);Drain(e);Check(x.ProviderId=="event-known"&&x.ObservedFilled==2&&x.ExecutionEvidence.Last().ProviderId==null&&x.Follower.Latch.Locked,"blank event transition locks while preserving captured owned fill, no identity synthesis");}}
  static void UnknownBlankFollowerReplacementIsNotAdopted(){var l=Acc("follower unknown payload l");var a=Acc("follower unknown payload a");a.AsyncCancel=true;using(var e=Arm(l,a)){l.Emit(LeaderOrder(l,NinjaTrader.Cbi.OrderAction.Buy,"",4));Drain(e);var x=OnlyEntry(e);x.Order.OrderId="known-wrapper";a.EmitCaptured(x.Order,NinjaTrader.Cbi.OrderState.Working,4,0,"event-known");Drain(e);var rep=LeaderOrder(a,NinjaTrader.Cbi.OrderAction.Buy,"",4);rep.OrderId="event-known";rep.Filled=2;rep.OrderState=NinjaTrader.Cbi.OrderState.PartFilled;a.EmitCaptured(rep,NinjaTrader.Cbi.OrderState.PartFilled,4,2,null);Drain(e);Check(x.Order!=rep&&!x.Wrappers.Contains(rep)&&x.ObservedFilled==0&&x.Follower.Latch.Locked,"blank event cannot adopt unknown wrapper merely because future wrapper ID matches");}}
-}
 
+ static void PriceOnlyAmendBeforeSubmitAck(){
+  var l=Acc("leader");var a=Acc("delayed");a.DropSubmitCallback=true;
+  using(var e=Arm(l,a)){
+   var o=LeaderOrder(l,NinjaTrader.Cbi.OrderAction.Buy);o.OrderType=NinjaTrader.Cbi.OrderType.StopLimit;o.StopPrice=101;
+   l.Emit(o);Drain(e);var order=a.LastAccepted;
+   o.LimitPrice=104;o.StopPrice=103;o.OrderState=NinjaTrader.Cbi.OrderState.Working;l.Emit(o);Drain(e);
+   Check(a.Changes==0&&!OnlyEntry(e).AcceptanceConfirmed,"no change before acceptance");
+   a.Emit(order);Drain(e);a.Emit(order);Drain(e);
+   Check(a.Changes==1&&order.LimitPrice==104&&order.StopPrice==103&&OnlyEntry(e).ChangesInFlight==0,"one full amend after ACK");
+  }
+ }
+ static void VerifiedFlatRequiresSettledEvidence(){
+  var l=Acc("leader");var a=Acc("unknown");a.ThrowFlatten=true;a.SilentAcceptedFlatten=true;
+  using(var e=Arm(l,a)){
+   l.Emit(LeaderOrder(l,NinjaTrader.Cbi.OrderAction.Buy));Drain(e);Fill(a,2);Drain(e);
+   e.FlattenAccount(a,inst,e.Mode);Drain(e);
+   var first=e.Snapshot.Reconciliation.Single();Check(first.State==FlattenState.AcceptanceUnknown&&first.Position==2&&first.Owned==2,"unknown close");
+   e.FlattenAccount(a,inst,e.Mode);e.AcknowledgeFlattenConfirmed(a.Name);Drain(e);
+   Check(e.Snapshot.Reconciliation.Single().RequestId==first.RequestId,"no retry and nonzero refused");
+   var close=a.LastFlattenClose;a.Positions.Clear();a.Orders.Add(close);a.Emit(close);Drain(e);
+   Thread.Sleep(3150);e.AcknowledgeFlattenConfirmed(a.Name);Drain(e);Check(e.PendingFlatten,"working close blocks acknowledgement");
+   close.OrderState=NinjaTrader.Cbi.OrderState.Filled;close.Filled=2;a.Emit(close);Drain(e);
+   e.AcknowledgeFlattenConfirmed(a.Name);Drain(e);Check(e.PendingFlatten,"recent execution not settled");
+   Thread.Sleep(3150);e.Poll();Drain(e);
+   Check(e.PendingFlatten&&e.RequiresReconciliation(a.Name)&&!e.CanClose(),"zero position cannot auto-clear unknown acceptance");
+   a.Connection.Status=NinjaTrader.Cbi.ConnectionStatus.Disconnected;e.AcknowledgeFlattenConfirmed(a.Name);Drain(e);
+   Check(e.PendingFlatten,"disconnected cannot verify");
+   a.Connection.Status=NinjaTrader.Cbi.ConnectionStatus.Connected;
+   var f=Follower(e);Interlocked.Increment(ref f.CapturedCallbacks);e.AcknowledgeFlattenConfirmed(a.Name);Drain(e);
+   Check(e.PendingFlatten,"captured callback not applied");Interlocked.Increment(ref f.AppliedCallbacks);
+   e.AcknowledgeFlattenConfirmed(a.Name);Drain(e);
+   Check(!f.Flattening&&f.Latch.Locked&&!f.Following&&e.CanClose()&&!e.PendingFlatten,"verified recovery keeps durable lock");
+  }
+ }
+}

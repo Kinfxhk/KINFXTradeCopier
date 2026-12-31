@@ -26,7 +26,7 @@ namespace NinjaTrader.Cbi {
  }
 }
 class EngineTests {
- static int Main(string[] args){try {var cases=new Action[]{ProcessedOffAck,ProcessedOnAck,PublishControlSnapshot,DelayedCancelProcessedAck,ManualWorkingOrderWithoutCallbackLocks,CancelledExitCancelsEntry,DetachedDelegateCannotEnterRestart,DuplicateFollowersRejected,CompletedExitRetiresDelayedBracket,SettingsFrozenAtRequest,ExitCannotAdoptManualExposure,ReFollowRequiresExecutionFlat,RiskDuringChange,OffDuringCreate,ReservationSurvivesMissingOrderCollection,OffRetainsExits,OppositePendingEntries,ManualActivityLocks,FlatWorkingExits,InvalidLeaderLocks,CancelFailureTelemetry,ExitCompletionCancelsEntry,FailedFlattenKeepsProtection,PerFollowerAtm,OldSessionCallbacks,ZeroQuantityUpdate,RiskCancelsOwned,ExecutionCap,FollowingSafety,QueuedStartGuard,AtmMode,Lifecycle,Isolation,DelayedProtection,SubsetFlatten,StartupAndDisconnect};if(args.Length>0&&args[0]!="all"){cases=cases.Where(test=>test.Method.Name==args[0]).ToArray();Check(cases.Length==1,"Unknown test case "+args[0]);}foreach(var test in cases){test();Console.WriteLine("PASS "+test.Method.Name);}Console.WriteLine("PASS actual serial CopierEngine: "+cases.Length+" fake-sink cases; per-account OFF/risk/ATM/session-generation/execution-reservations/protection/rejection. ZERO real or simulator orders.");return 0;}catch(Exception ex){Console.WriteLine("FAIL "+ex);return 1;}}
+ static int Main(string[] args){try {var cases=new Action[]{StandardBuildAllowsMixedConnectedProviders,SessionSnapshotUsesManagedFollowerPnlAndGlobalPause,ProcessedOffAck,ProcessedOnAck,PublishControlSnapshot,DelayedCancelProcessedAck,ManualWorkingOrderWithoutCallbackLocks,CancelledExitCancelsEntry,DetachedDelegateCannotEnterRestart,DuplicateFollowersRejected,CompletedExitRetiresDelayedBracket,SettingsFrozenAtRequest,ExitCannotAdoptManualExposure,ReFollowRequiresExecutionFlat,RiskDuringChange,OffDuringCreate,ReservationSurvivesMissingOrderCollection,OffRetainsExits,OppositePendingEntries,ManualActivityLocks,FlatWorkingExits,InvalidLeaderLocks,CancelFailureTelemetry,ExitCompletionCancelsEntry,FailedFlattenKeepsProtection,PerFollowerAtm,OldSessionCallbacks,ZeroQuantityUpdate,RiskCancelsOwned,ExecutionCap,FollowingSafety,QueuedStartGuard,AtmMode,Lifecycle,Isolation,DelayedProtection,SubsetFlatten,StartupAndDisconnect};if(args.Length>0&&args[0]!="all"){cases=cases.Where(test=>test.Method.Name==args[0]).ToArray();Check(cases.Length==1,"Unknown test case "+args[0]);}foreach(var test in cases){test();Console.WriteLine("PASS "+test.Method.Name);}Console.WriteLine("PASS actual serial CopierEngine: "+cases.Length+" fake-sink cases; per-account OFF/risk/ATM/session-generation/execution-reservations/protection/rejection. ZERO real or simulator orders.");return 0;}catch(Exception ex){Console.WriteLine("FAIL "+ex);return 1;}}
  static void Check(bool ok,string message){if(!ok)throw new Exception(message);}
  static void Wait(Func<bool> condition,string message){for(int i=0;i<300;i++){if(condition())return;Thread.Sleep(10);}throw new Exception("timeout: "+message);}
  static NinjaTrader.Cbi.Instrument inst=new NinjaTrader.Cbi.Instrument();
@@ -124,7 +124,7 @@ class EngineTests {
  static void ReservationSurvivesMissingOrderCollection(){
   var l=new NinjaTrader.Cbi.Account{Name="Reservation lead"};var a=new NinjaTrader.Cbi.Account{Name="Reservation follow"};
   using(var e=new CopierEngine(s=>{},t=>{},(attached,s)=>{},(n,r)=>{})){
-   e.Start(l,inst,new[]{Tuple.Create(a,new RiskSettings{MaxContracts=3},new RiskLatch())});Wait(()=>e.EntriesArmed,"reservation arm");l.Emit(LeaderOrder(l,NinjaTrader.Cbi.OrderAction.Buy));Wait(()=>a.Submits==1,"reservation entry");lock(a.Orders)a.Orders.Clear();l.Emit(LeaderOrder(l,NinjaTrader.Cbi.OrderAction.Buy));Thread.Sleep(100);Check(a.Submits==1,"owned reservation retained when adapter Orders omits submitted order");
+   e.Start(l,inst,new[]{Tuple.Create(a,new RiskSettings{CapBehavior="Skip",MaxContracts=3},new RiskLatch())});Wait(()=>e.EntriesArmed,"reservation arm");l.Emit(LeaderOrder(l,NinjaTrader.Cbi.OrderAction.Buy));Wait(()=>a.Submits==1,"reservation entry");lock(a.Orders)a.Orders.Clear();l.Emit(LeaderOrder(l,NinjaTrader.Cbi.OrderAction.Buy));Thread.Sleep(100);Check(a.Submits==1,"owned reservation retained when adapter Orders omits submitted order");
   }
  }
  static void OffRetainsExits(){
@@ -188,7 +188,7 @@ class EngineTests {
   var l=new NinjaTrader.Cbi.Account{Name="Failed flatten lead"};var a=new NinjaTrader.Cbi.Account{Name="Failed flatten follow",ThrowFlatten=true};int locked=0;
   using(var e=new CopierEngine(s=>{},t=>{},(attached,s)=>{},(n,r)=>Interlocked.Increment(ref locked))){
    e.Start(l,inst,new[]{Tuple.Create(a,new RiskSettings{MaxContracts=10},new RiskLatch())});Wait(()=>e.EntriesArmed,"failed flatten arm");l.Emit(LeaderOrder(l,NinjaTrader.Cbi.OrderAction.Buy));Wait(()=>a.Submits==1,"failed flatten entry");a.Orders[0].Filled=2;a.Orders[0].OrderState=NinjaTrader.Cbi.OrderState.Filled;a.Positions.Add(new NinjaTrader.Cbi.Position{Instrument=inst,Quantity=2,MarketPosition=NinjaTrader.Cbi.MarketPosition.Long});a.Emit(a.Orders[0]);
-   e.Flatten(new[]{a},inst);Wait(()=>locked==1,"failed flatten lock");l.Emit(LeaderOrder(l,NinjaTrader.Cbi.OrderAction.Sell,"post failure protection"));Thread.Sleep(200);
+   e.Flatten(new[]{a},inst,e.Mode);Wait(()=>locked==1,"failed flatten lock");l.Emit(LeaderOrder(l,NinjaTrader.Cbi.OrderAction.Sell,"post failure protection"));Thread.Sleep(200);
    // POLICY (Issue #9, decided): a thrown Flatten may still have been accepted by the provider. Do NOT copy a new leader exit
    // onto that account (it could double-reduce and reverse it), do NOT retry the Flatten, lock and notify.
    // Superseded oracle (kept for history): Wait(()=>a.Submits==2,"failed flatten retains new protective exits");
@@ -231,7 +231,7 @@ class EngineTests {
  static void ExecutionCap(){
   var l=new NinjaTrader.Cbi.Account{Name="Cap leader"};var a=new NinjaTrader.Cbi.Account{Name="Cap follower"};
   using(var e=new CopierEngine(s=>{},t=>{},(attached,s)=>{},(n,r)=>{})){
-   e.Start(l,inst,new[]{Tuple.Create(a,new RiskSettings{MaxContracts=3},new RiskLatch())});Wait(()=>e.EntriesArmed,"cap arm");l.Emit(LeaderOrder(l,NinjaTrader.Cbi.OrderAction.Buy));Wait(()=>a.Submits==1,"cap entry");a.Orders[0].Filled=2;a.Orders[0].OrderState=NinjaTrader.Cbi.OrderState.Filled;a.Emit(a.Orders[0]);
+   e.Start(l,inst,new[]{Tuple.Create(a,new RiskSettings{CapBehavior="Skip",MaxContracts=3},new RiskLatch())});Wait(()=>e.EntriesArmed,"cap arm");l.Emit(LeaderOrder(l,NinjaTrader.Cbi.OrderAction.Buy));Wait(()=>a.Submits==1,"cap entry");a.Orders[0].Filled=2;a.Orders[0].OrderState=NinjaTrader.Cbi.OrderState.Filled;a.Emit(a.Orders[0]);
    l.Emit(LeaderOrder(l,NinjaTrader.Cbi.OrderAction.Buy));Thread.Sleep(150);Check(a.Submits==1,"filled exposure missing from Position must still consume cap");
   }
  }
@@ -278,7 +278,7 @@ class EngineTests {
    engine.GuardedPause();var blocked=LeaderOrder(l,NinjaTrader.Cbi.OrderAction.Buy);l.Emit(blocked);Thread.Sleep(100);Check(a.Submits==3,"pause blocks entries");
    a.Pnl=100;engine.Poll();Wait(()=>locks>0,"target durable lock");stop.LimitPrice=102;stop.OrderState=NinjaTrader.Cbi.OrderState.Working;l.Emit(stop);Wait(()=>a.Changes>0&&b.Changes>0,"locked protection price update");
    target.OrderState=NinjaTrader.Cbi.OrderState.Cancelled;l.Emit(target);Wait(()=>a.Cancels==1&&b.Cancels==1,"cancel mirrors");
-   engine.Flatten(new[]{l,a,b},inst);Wait(()=>a.Flattens==1&&b.Flattens==1,"flatten");Thread.Sleep(100);Check(a.Submits==3&&b.Submits==3,"flatten leader cannot create copies");
+   engine.Flatten(new[]{l,a,b},inst,engine.Mode,true);Wait(()=>a.Flattens==1&&b.Flattens==1,"flatten");Thread.Sleep(100);Check(a.Submits==3&&b.Submits==3,"flatten leader cannot create copies");
   }
  }
  static void DelayedProtection(){
@@ -300,7 +300,7 @@ class EngineTests {
   using(var e=new CopierEngine(s=>{},t=>{},(attached,s)=>{},(n,r)=>{})){
    e.Start(l,inst,new[]{Tuple.Create(a,new RiskSettings{MaxContracts=10},new RiskLatch()),Tuple.Create(b,new RiskSettings{MaxContracts=10},new RiskLatch())});Wait(()=>e.EntriesArmed,"subset arm");var entry=LeaderOrder(l,NinjaTrader.Cbi.OrderAction.Buy);l.Emit(entry);Wait(()=>a.Submits==1&&b.Submits==1,"subset entry");
    foreach(var f in new[]{a,b}){lock(f.Positions)f.Positions.Add(new NinjaTrader.Cbi.Position{Instrument=inst,Quantity=2,MarketPosition=NinjaTrader.Cbi.MarketPosition.Long});f.Orders[0].OrderState=NinjaTrader.Cbi.OrderState.Filled;f.Orders[0].Filled=2;f.Emit(f.Orders[0]);}
-   e.Flatten(new[]{a},inst);Wait(()=>a.Flattens==1,"subset flatten A");var exit=LeaderOrder(l,NinjaTrader.Cbi.OrderAction.Sell,"new protection");l.Emit(exit);Wait(()=>b.Submits==2,"unflattened follower retains NEW protective exits");Check(a.Submits==1,"flattened account excludes new exit");
+   e.Flatten(new[]{a},inst,e.Mode);Wait(()=>a.Flattens==1,"subset flatten A");var exit=LeaderOrder(l,NinjaTrader.Cbi.OrderAction.Sell,"new protection");l.Emit(exit);Wait(()=>b.Submits==2,"unflattened follower retains NEW protective exits");Check(a.Submits==1,"flattened account excludes new exit");
   }
  }
  static void StartupAndDisconnect(){
@@ -315,6 +315,35 @@ class EngineTests {
  }
  static void Isolation(){var l=new NinjaTrader.Cbi.Account{Name="Fake leader 2"};var a=new NinjaTrader.Cbi.Account{Name="Fake error",ThrowSubmit=true};var b=new NinjaTrader.Cbi.Account{Name="Fake good"};int locks=0;
   using(var e=new CopierEngine(s=>{},t=>{},(attached,s)=>{},(n,r)=>Interlocked.Increment(ref locks))){e.Start(l,inst,new[]{Tuple.Create(a,new RiskSettings{MaxContracts=10},new RiskLatch()),Tuple.Create(b,new RiskSettings{MaxContracts=10},new RiskLatch())});Wait(()=>e.EntriesArmed,"isolation arm");l.Emit(LeaderOrder(l,NinjaTrader.Cbi.OrderAction.Buy));Wait(()=>b.Submits==1&&locks==1,"isolated error");e.GuardedPause();}
-  var live=new NinjaTrader.Cbi.Account{Name="Fake live",Provider=NinjaTrader.Cbi.Provider.Live};if(CopierEngine.Listable(live)!=DashboardSafety.ListAllAccounts)throw new Exception("listing follows the build: default lists Simulator / Playback only, SIM TEST lists every account");if(CopierEngine.Sim(live))throw new Exception("listed is never tradable: a Live account is not Sim");using(var e=new CopierEngine(s=>{},t=>{},(attached,s)=>{},(n,r)=>{})){e.Start(live,inst,new[]{Tuple.Create(b,new RiskSettings(),new RiskLatch())});Thread.Sleep(100);Check(!e.Attached&&!e.EntriesArmed,"live forbidden");}
+  var live=new NinjaTrader.Cbi.Account{Name="Fake live",Provider=NinjaTrader.Cbi.Provider.Live};Check(CopierEngine.Listable(live),"live listed");
+ }
+
+ static void StandardBuildAllowsMixedConnectedProviders(){
+  var l=new NinjaTrader.Cbi.Account{Name="leader",Provider=NinjaTrader.Cbi.Provider.Live};
+  var accounts=new[]{new NinjaTrader.Cbi.Account{Name="sim"},new NinjaTrader.Cbi.Account{Name="playback",Provider=NinjaTrader.Cbi.Provider.Playback},
+    new NinjaTrader.Cbi.Account{Name="funded",Provider=NinjaTrader.Cbi.Provider.Live},new NinjaTrader.Cbi.Account{Name="eval",Provider=(NinjaTrader.Cbi.Provider)1234}};
+  using(var e=new CopierEngine(s=>{},t=>{},(a,s)=>{},(n,r)=>{})){
+   Check(!e.Attached&&!e.EntriesArmed&&!e.DryRun&&accounts.All(CopierEngine.Listable),"explicit start only");
+   e.Start(l,inst,accounts.Select(a=>Tuple.Create(a,new RiskSettings(),new RiskLatch())),ExecutionMode.Standard);
+   Wait(()=>e.EntriesArmed,"arm mixed");l.Emit(LeaderOrder(l,NinjaTrader.Cbi.OrderAction.Buy));
+   Wait(()=>accounts.All(a=>a.Submits==1),"all copy");e.FlattenManagedFollowers(e.Mode);
+   Wait(()=>accounts.All(a=>a.Flattens==1),"all flatten");Check(l.Flattens==0,"leader excluded");
+  }
+ }
+ static void SessionSnapshotUsesManagedFollowerPnlAndGlobalPause(){
+  var l=new NinjaTrader.Cbi.Account{Name="leader",Pnl=999};var a=new NinjaTrader.Cbi.Account{Name="a"};var b=new NinjaTrader.Cbi.Account{Name="b"};
+  using(var e=new CopierEngine(s=>{},t=>{},(x,s)=>{},(n,r)=>{})){
+   Check(e.Snapshot.State==SessionState.Stopped,"initial state");
+   e.Start(l,inst,new[]{a,b}.Select(x=>Tuple.Create(x,new RiskSettings{Loss=10},new RiskLatch())));
+   Wait(()=>e.Snapshot.Active==2,"active");a.Pnl=25;b.Pnl=-2;e.PauseAccount(b.Name,true);e.Poll();
+   Wait(()=>e.Snapshot.FollowerPnl==23,"follower pnl");
+   Check(e.Snapshot.State==SessionState.Copying&&e.Snapshot.Paused==1&&e.Snapshot.Active==1,"one account paused");
+   e.GuardedPause();Wait(()=>e.Snapshot.State==SessionState.Paused,"global pause");
+   Check(e.Snapshot.Paused==2&&e.Snapshot.Active==0&&e.Snapshot.CanResume,"resume possible");
+   a.Pnl=-12;e.Poll();Wait(()=>e.Snapshot.Locked==1,"loss latch");
+   Check(e.Snapshot.Issues.Length==1&&e.Snapshot.FollowerPnl==-14,"issues and pnl");
+   l.Connection.Status=NinjaTrader.Cbi.ConnectionStatus.Disconnected;e.Poll();
+   Wait(()=>e.Snapshot.State==SessionState.Error,"leader disconnect blocks resume");
+  }
  }
 }
