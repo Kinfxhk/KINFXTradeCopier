@@ -24,7 +24,7 @@ powershell -NoProfile -ExecutionPolicy Bypass -File .\scripts\install.ps1 -Remov
 ## Portable checks
 
 ```sh
-python -B scripts/engine_guard.py --check ddc169733b44b2cc9e9f6997be81d9023126e1eda5fe2cac31c5b562aa9c27b1
+python -B scripts/engine_guard.py --check 5355fcebfc877703da8cb4f08ae533b07a47513cdf7df4dc4cafb12331902030
 python -B scripts/gen_lang.py --check
 python -B scripts/offline.py verify
 python -B scripts/progress.py --check

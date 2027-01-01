@@ -3422,6 +3422,7 @@ namespace NinjaTrader.NinjaScript.AddOns.Kinfx
                 foreach(var member in group.Members)
                 {
                     member.Cancelled=true;member.Waiting=false;
+                    bool wasFlatRetired=member.FlatRetired;
                     if(certificate.ClosedByMarket)member.FlatRetired=true;
                     if(member.Order!=null&&member.CancelState==CommandState.None&&!Order.IsTerminalState(member.ObservedState))
                     {
@@ -3442,6 +3443,8 @@ namespace NinjaTrader.NinjaScript.AddOns.Kinfx
                             {
                                 // No Cancel was sent. Retain the order until a NEW settled proof authorizes retirement.
                                 member.CancellationRequested=false;member.CancelState=CommandState.None;
+                                // Roll back only this attempt. A subsequent ConfirmFlat retires the whole group.
+                                if(!group.FlatRetired)member.FlatRetired=wasFlatRetired;
                                 group.Completed=false;group.Revision++;member.Cancelled=false;member.OcoRetired=false;
                                 log(f.Account.Name+": "+LogExport.Detail(err));
                             }

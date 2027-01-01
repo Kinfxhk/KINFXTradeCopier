@@ -1814,6 +1814,31 @@ class EngineSafetyTests {
    Check(a.Cancels==1&&fs.OrderState==NinjaTrader.Cbi.OrderState.Cancelled,"the orphaned stop is cancelled exactly once, whichever engine path does it; cancels="+a.Cancels+" stop state="+fs.OrderState);
    Check(latest==null||!latest.Locked,"no lock on the clean market close; reason: "+(latest==null?"":latest.Reason));}
   finally{e.Dispose();}}
+ static void VetoedMarketCloseRetirementKeepsWorkingLegsInCycle(){
+  var l=Acc("veto leader");var a=Acc("veto follower");
+  using(var e=Arm(l,a)){
+   var entry=LeaderOrder(l,NinjaTrader.Cbi.OrderAction.Buy);
+   l.Emit(entry);Drain(e);FillAtPosition(e,entry,2);FillAtPosition(e,a.Orders.Single(),2);
+   foreach(int price in new[]{95,110}){l.Emit(LeaderLimit(l,NinjaTrader.Cbi.OrderAction.Sell,"bracket",2,price));Drain(e);}
+   var close=MarketSell(e,l,2);FillAtPosition(e,close,0);
+   var legs=a.Orders.Skip(1).Take(2).Select(o=>ExitLink(e,o)).ToArray();
+   var market=a.Orders.Last();var release=new ManualResetEvent(false);
+   legs[0].Follower.Dispatcher.Post(()=>release.WaitOne());
+   try{
+    a.Positions.Clear();market.Filled=2;market.OrderState=NinjaTrader.Cbi.OrderState.Filled;a.Emit(market);
+    Wait(()=>legs.All(x=>x.CancelState==CommandState.Queued),"both market-close cancellations queued");
+    // Invalidate the captured proof and withhold a new flat position until after rollback.
+    lock(a.Positions)a.Positions.Add(new NinjaTrader.Cbi.Position{Instrument=inst,Quantity=1,MarketPosition=NinjaTrader.Cbi.MarketPosition.Long});
+    a.Emit(market);
+   }finally{release.Set();}
+   Drain(e);
+   Check(a.CancelAttempts==0&&legs.All(x=>x.ObservedState==NinjaTrader.Cbi.OrderState.Working&&
+    !x.FlatRetired&&!x.Cancelled&&!x.OcoRetired&&!x.CancellationRequested&&x.CancelState==CommandState.None),
+    "an unsent cancel must keep each working leg in the active cycle; "+Probe(a));
+   a.Positions.Clear();e.Poll();Drain(e);e.Poll();Drain(e);
+   Check(a.CancelAttempts==2&&legs.All(x=>x.FlatRetired)&&e.Snapshot.Locked==0,"fresh flat evidence retires both legs once");
+  }
+ }
  static void MarketCloseRetiresOcoOnlyAfterSettledFlat(){
   foreach(int side in new[]{1,-1}){
    var l=Acc("close leader "+side);var a=Acc("close follower "+side);

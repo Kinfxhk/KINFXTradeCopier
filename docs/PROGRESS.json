@@ -1,6 +1,6 @@
 {
   "schema": 2,
-  "source_sha256": "d1ef225d6fcdb9a3d17a2e6977f53ab9d49b5648239c3b0647225713f2458b6e",
+  "source_sha256": "ab67540209df9c01832f0dc42391fd4de80c150f85228f3e02ca918da83edf3f",
   "checks": {
     "pure": {
       "cases_discovered": 72,
@@ -10,10 +10,10 @@
       "windows_result": "pending"
     },
     "engine": {
-      "cases_discovered": 325,
+      "cases_discovered": 326,
       "fixtures_sha256": {
         "EngineTests.cs": "53b5bfabb60fd09be6a4d05c48265ffe418a3fb537ca6bbbc7ca5d14aa5e9182",
-        "EngineSafetyTests.cs": "dc6f38ede31222ef5bf7da6acf473220eca25681cf5fccf0b64438ef125304d5"
+        "EngineSafetyTests.cs": "2cb4a1705488213ef531fd9cc02cb5ed4e216dc9688add89364971b1db42e3ad"
       },
       "windows_result": "pending"
     },
