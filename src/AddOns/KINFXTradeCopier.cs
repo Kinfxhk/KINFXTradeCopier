@@ -391,8 +391,15 @@ namespace NinjaTrader.NinjaScript.AddOns.Kinfx
         {
             lock(IoGate)
             {
-                if(!File.Exists(path))return new Dictionary<string,string>();
-                XElement root=XElement.Load(path);if(root.Name!="Latches")throw new InvalidDataException(Lang.T("Invalid latch journal"));
+                // File.Exists also returns false on access failures. Only a missing journal is empty.
+                FileStream file;
+                try{file=File.OpenRead(path);}
+                catch(FileNotFoundException){return new Dictionary<string,string>();}
+                catch(DirectoryNotFoundException){return new Dictionary<string,string>();}
+                XElement root;
+                using(file)root=XElement.Load(file);
+                if(root.Name!="Latches"||root.Elements().Any(e=>e.Name!="Lock"||string.IsNullOrWhiteSpace((string)e.Attribute("account"))))
+                    throw new InvalidDataException(Lang.T("Invalid latch journal"));
                 return root.Elements("Lock").ToDictionary(e=>(string)e.Attribute("account"),e=>(string)e.Attribute("reason"));
             }
         }
@@ -1431,8 +1438,10 @@ namespace NinjaTrader.NinjaScript.AddOns.Kinfx
             if(deltaLong>int.MaxValue||deltaLong<int.MinValue)return Finish(PositionConsistencyStatus.Unavailable,ReasonNotComparable,Dash);
             int qtyDelta=(int)deltaLong;
             bool qtyOk=qtyDelta==0;
+            bool sameSide=Math.Sign(leader.SignedQuantity)==Math.Sign(follower.SignedQuantity);
+            if(qtyOk&&expected!=0&&!sameSide)return NotComparable();
             int? ticks=null,adverse=null;
-            bool priceOk=TryPrice(leader,follower,tickSize,out ticks,out adverse);
+            bool priceOk=sameSide&&TryPrice(leader,follower,tickSize,out ticks,out adverse);
             if(!qtyOk)
             {
                 string badge=FormatQty(qtyDelta);
@@ -2605,18 +2614,30 @@ namespace NinjaTrader.NinjaScript.AddOns.Kinfx
         public string EvidenceReason;
         public readonly HashSet<string> Ignored=new HashSet<string>();
         // Orders that were already terminal when the session started (the platform reloads today's filled orders after a restart). They are history, never unknown live activity.
-        public readonly HashSet<Order> PreSessionTerminal=new HashSet<Order>();
+        readonly Dictionary<Order,KeyValuePair<OrderState,int>> historyWithoutId=new Dictionary<Order,KeyValuePair<OrderState,int>>();
         // Provider ids of that terminal history. After a reconnect NinjaTrader rebuilds the same filled history as NEW Order objects with the same id.
         // id -> the terminal state and filled quantity captured then. A rebuilt order is history only if id, state AND filled all match (more fills = new exposure).
         public readonly Dictionary<string,KeyValuePair<OrderState,int>> PreSessionTerminalIds=new Dictionary<string,KeyValuePair<OrderState,int>>(StringComparer.Ordinal);
         public bool KnownHistory(Order o,OrderState state,string providerId){return KnownHistory(o,state,providerId,o==null?0:o.Filled);}
         public bool KnownHistory(Order o,OrderState state,string providerId,int filled)
         {
-            if(o!=null&&PreSessionTerminal.Contains(o))return true;
+            if(!Order.IsTerminalState(state))return false;
             KeyValuePair<OrderState,int> seen;
-            return Order.IsTerminalState(state)&&!string.IsNullOrEmpty(providerId)&&PreSessionTerminalIds.TryGetValue(providerId,out seen)&&seen.Key==state&&seen.Value==filled;
+            if(string.IsNullOrEmpty(providerId))
+            {
+                if(o==null||!historyWithoutId.TryGetValue(o,out seen))return false;
+            }
+            else if(!PreSessionTerminalIds.TryGetValue(providerId,out seen))return false;
+            return seen.Key==state&&seen.Value==filled;
         }
-        public void AddHistory(Order o){PreSessionTerminal.Add(o);if(!string.IsNullOrEmpty(o.OrderId)&&Order.IsTerminalState(o.OrderState))PreSessionTerminalIds[o.OrderId]=new KeyValuePair<OrderState,int>(o.OrderState,o.Filled);}
+        public void AddHistory(Order o)
+        {
+            var seen=new KeyValuePair<OrderState,int>(o.OrderState,o.Filled);
+            if(!Order.IsTerminalState(seen.Key))return;
+            string id=o.OrderId;
+            if(string.IsNullOrEmpty(id))historyWithoutId[o]=seen;
+            else PreSessionTerminalIds[id]=seen;
+        }
         // Copier orders left in Initialized before Start (never sent). Exempt from the unknown-order lock ONLY while they stay Initialized and unfilled.
         public readonly HashSet<Order> PreSessionGhost=new HashSet<Order>();
         public bool LimitFlattenSent; // FlatOnLimit already used this session. Backstop: the "!was" edge already fires it once, as no in-session unlock exists (mutant l4 shows the flag alone is redundant today).
@@ -2661,7 +2682,8 @@ namespace NinjaTrader.NinjaScript.AddOns.Kinfx
         public EngineAccount Follower;
         public Order Order;
         public OrderSnapshot Latest;
-        public bool Exit, Waiting, Cancelled;
+        public bool Exit, Waiting;
+        public volatile bool Cancelled;
         // Set ONLY when the ENGINE retired this exit because its OCO group completed (never when the leader cancelled it).
         // A retired sibling no longer reserves exit capacity for a DIFFERENT OCO group; a leader-cancelled order that the provider
         // has not acknowledged is still a working order and keeps reserving.
@@ -2674,7 +2696,8 @@ namespace NinjaTrader.NinjaScript.AddOns.Kinfx
         public int EntrySequence;
         public long TradeCycleId;
         public volatile CommandState CancelState;
-        public volatile bool SubmitVetoed;
+        // Submit and Cancel share the account dispatcher. A local veto never reaches this point.
+        public volatile bool HandedToProvider;
         public DesiredOrderSpec DesiredSpec, SubmittedSpec;
         public ExitGroup Group;
         public OrderAction SubmittedAction;
@@ -2718,13 +2741,14 @@ namespace NinjaTrader.NinjaScript.AddOns.Kinfx
         public readonly string GroupId;
         public readonly int Session, Revision, Quota, EntryFilled, ExitFilled, Held, Future;
         public readonly long Frontier, LeaderFrontier;
-        public readonly bool Supported, Complete, Settled;
-        public GroupSupportCertificate(string groupId,int session,int revision,int quota,int entryFilled,int exitFilled,long frontier,long leaderFrontier,bool supported,bool settled,bool retired)
+        public readonly bool Supported, Complete, Settled, ClosedByMarket;
+        public GroupSupportCertificate(string groupId,int session,int revision,int quota,int entryFilled,int exitFilled,long frontier,long leaderFrontier,bool supported,bool settled,bool retired,bool closedByMarket)
         {
             GroupId=groupId;
             Session=session;Revision=revision;Quota=quota;EntryFilled=entryFilled;ExitFilled=exitFilled;Frontier=frontier;LeaderFrontier=leaderFrontier;
             Held=retired?0:Math.Max(0,entryFilled-exitFilled);Future=retired?0:Math.Max(0,quota-entryFilled);
             Supported=supported;Settled=settled;Complete=supported&&settled&&quota>0&&entryFilled==quota&&exitFilled==quota;
+            ClosedByMarket=closedByMarket;
         }
     }
     internal sealed class ProtectionPlan
@@ -2864,7 +2888,7 @@ namespace NinjaTrader.NinjaScript.AddOns.Kinfx
         }
         // A COPIER order (Name "KTC>...") still in state Initialized was created but never sent (left behind by a dry run or a failed submit). It is not on the market and cannot fill,
         // so it must not block a new session. Any other Initialized order (manual / another tool) still blocks: it may be about to submit.
-        static bool BlocksStart(Order o,Instrument inst){return o.Instrument!=null&&o.Instrument.FullName==inst.FullName&&!Order.IsTerminalState(o.OrderState)&&!(o.OrderState==OrderState.Initialized&&o.Name!=null&&o.Name.StartsWith("KTC>",StringComparison.Ordinal));}
+        static bool BlocksStart(Order o,Instrument inst){return o.Instrument!=null&&o.Instrument.FullName==inst.FullName&&!Order.IsTerminalState(o.OrderState)&&!(o.OrderState==OrderState.Initialized&&o.Filled==0&&o.Name!=null&&o.Name.StartsWith("KTC>",StringComparison.Ordinal));}
         public static bool Clean(Account a,Instrument inst)
         {
             if(Position(a,inst)!=0)return false;
@@ -3185,9 +3209,13 @@ namespace NinjaTrader.NinjaScript.AddOns.Kinfx
         // entry and must never acquire a claim on a later trade.
         int? ExitQuantity(EngineAccount f,OrderSnapshot s,CopyLink current=null,bool refresh=false)
         {
-            if(f.Settings.SizingMode!="Fixed")
-                return (int)SizingPolicy.Round(Math.Min(int.MaxValue,SizingPolicy.Scale(s.Quantity,f.Settings.Ratio)),f.Settings.RoundingMode);
             bool exitLong=s.Action==OrderAction.Sell;
+            if(f.Settings.SizingMode!="Fixed")
+            {
+                // An unmatched OCO would otherwise acquire FIFO claims on a later, unrelated entry.
+                if(!DryRun&&current==null&&!string.IsNullOrEmpty(s.Oco)&&!CycleEntries(f,exitLong).Any(x=>EntryCapacity(x)>0))return null;
+                return (int)SizingPolicy.Round(Math.Min(int.MaxValue,SizingPolicy.Scale(s.Quantity,f.Settings.Ratio)),f.Settings.RoundingMode);
+            }
             // Re-evaluation of an earlier zero must not adopt a later scale-in.
             var entries=CycleEntries(f,exitLong);
             if(refresh&&current!=null)entries=entries.Where(x=>x.EntrySequence<current.EntrySequence);
@@ -3364,12 +3392,21 @@ namespace NinjaTrader.NinjaScript.AddOns.Kinfx
                 ;
             // Every currently held group lot must still be supported by the captured account-owned net.
             int held=f.ExitGroups.Values.Where(g=>!g.FlatRetired).Sum(g=>Math.Max(0,g.Claims.Sum(x=>x.Captured)-g.Members.Sum(x=>x.ObservedFilled)));
-            if(held>Math.Abs((long)OwnedPosition(f)))supported=false;
             foreach(var entry in f.ExitGroups.Values.SelectMany(g=>g.Claims).GroupBy(x=>x.Entry))
             {
                 int end=0;foreach(var claim in entry.OrderBy(x=>x.First)){if(claim.First<end||claim.First<0||claim.Count<=0)supported=false;end=claim.First+claim.Count;}
             }
-            return new GroupSupportCertificate(group.Id,group.Session,group.Revision,group.Quota,entryFilled,exitFilled,frontier,leaderFrontier,supported,settled,group.FlatRetired);
+            long owned=Math.Abs((long)OwnedPosition(f));
+            // A separate market close can consume the whole book without filling either OCO leg.
+            // Require its captured fills, no future entries and matching provider position. This
+            // authorizes retirement only, never a submission or an invented group execution.
+            bool closedByMarket=supported&&settled&&group.TradeCycleId==f.TradeCycleId&&entryFilled==group.Quota&&entryFilled>exitFilled&&
+                owned==0&&f.ExitCompleted&&!f.Following&&!f.Flattening&&!f.EvidenceUnresolved&&!HasPendingEntryWork(f)&&
+                group.Members.All(x=>!x.AwaitingChangeAck&&(x.Order==null||x.AcceptanceConfirmed||Order.IsTerminalState(x.ObservedState)))&&
+                CycleLinks(f).Where(x=>x.Exit&&x.Group==null&&x.Latest.Type==OrderType.Market&&x.ObservedState==OrderState.Filled&&
+                    !x.OwnershipUncertain&&ExitSide(x.SubmittedAction)==ExitSide(group.Members[0].Latest.Action)).Sum(x=>(long)x.ObservedFilled)>=held&&
+                Position(f.Account,instrument)==0;
+            return new GroupSupportCertificate(group.Id,group.Session,group.Revision,group.Quota,entryFilled,exitFilled,frontier,leaderFrontier,supported&&held<=owned,settled,group.FlatRetired,closedByMarket);
         }
         void ReconcileGroups(EngineAccount f)
         {
@@ -3380,12 +3417,14 @@ namespace NinjaTrader.NinjaScript.AddOns.Kinfx
                 var certificate=GroupCertificate(group);
                 if(group.Members.Sum(x=>x.ObservedFilled)>group.Claims.Sum(x=>x.Captured))
                 {group.Frozen=true;Lock(f,"OCO group fill exceeds captured allocated entry lots — reversal / double fill evidence retained; manual recovery required");continue;}
-                if(!certificate.Complete||f.Flattening||group.Members.Any(x=>x.SubmissionInFlight))continue;
+                if((!certificate.Complete&&!certificate.ClosedByMarket)||f.Flattening||group.Members.Any(x=>x.SubmissionInFlight))continue;
                 group.Completed=true;
                 foreach(var member in group.Members)
                 {
                     member.Cancelled=true;member.Waiting=false;
-                    if(member.Order!=null&&!Order.IsTerminalState(member.ObservedState))
+                    bool wasFlatRetired=member.FlatRetired;
+                    if(certificate.ClosedByMarket)member.FlatRetired=true;
+                    if(member.Order!=null&&member.CancelState==CommandState.None&&!Order.IsTerminalState(member.ObservedState))
                     {
                         member.OcoRetired=true;group.PendingRetirements++;var order=member.Order;
                         member.CancellationRequested=true;member.CancelState=CommandState.Queued;
@@ -3404,6 +3443,8 @@ namespace NinjaTrader.NinjaScript.AddOns.Kinfx
                             {
                                 // No Cancel was sent. Retain the order until a NEW settled proof authorizes retirement.
                                 member.CancellationRequested=false;member.CancelState=CommandState.None;
+                                // Roll back only this attempt. A subsequent ConfirmFlat retires the whole group.
+                                if(!group.FlatRetired)member.FlatRetired=wasFlatRetired;
                                 group.Completed=false;group.Revision++;member.Cancelled=false;member.OcoRetired=false;
                                 log(f.Account.Name+": "+LogExport.Detail(err));
                             }
@@ -3490,6 +3531,8 @@ namespace NinjaTrader.NinjaScript.AddOns.Kinfx
         }
         static int CapturedRemaining(CopyLink link)
         { return Order.IsTerminalState(link.ObservedState)?0:Math.Max(0,link.ReservedQuantity-link.ObservedFilled); }
+        // A ticket Buy and an explicit BuyToCover compete for the same short lots.
+        static OrderAction ExitSide(OrderAction action){return action==OrderAction.BuyToCover?OrderAction.Buy:action;}
         int ExitReserved(CopyLink current)
         {
             var f=current.Follower;
@@ -3499,7 +3542,8 @@ namespace NinjaTrader.NinjaScript.AddOns.Kinfx
             // position in AllowedRemaining. Those protective orders are then cancelled by the existing Change path (qty<=filled once the market exit is accepted) and, for OCO
             // members, by the exit-fill path; MarketExitFillCancelsOwnOrphanedStopWithoutOco pins that they are cancelled exactly once.
             bool marketExit=current.Exit&&current.Latest.Type==OrderType.Market;
-            var reservations=links.Values.SelectMany(v=>v).Where(x=>x.Follower==f&&x!=current&&x.Exit&&x.Order!=null&&x.SubmittedAction==current.Latest.Action)
+            var side=ExitSide(current.Latest.Action);
+            var reservations=links.Values.SelectMany(v=>v).Where(x=>x.Follower==f&&x!=current&&x.Exit&&x.Order!=null&&ExitSide(x.SubmittedAction)==side)
                 // A Fixed market close can include earlier target fills in its prefix.
                 // Keep the outstanding reservation while either execution may be in
                 // flight, including a leader fill preceding its follower callback.
@@ -3514,7 +3558,7 @@ namespace NinjaTrader.NinjaScript.AddOns.Kinfx
                 .Select(x=>Tuple.Create(current.Order==null&&x.Cancelled&&x.Oco==current.Oco?"":x.Oco,CapturedRemaining(x))).ToList();
             // Unknown manual work consumes capacity but is never adopted. Owned wrappers use captured evidence only.
             Order[] actual; lock(f.Account.Orders)actual=f.Account.Orders.ToArray();
-            reservations.AddRange(actual.Where(o=>o.Instrument!=null&&o.Instrument.FullName==instrument.FullName&&o.OrderAction==current.Latest.Action&&!Order.IsTerminalState(o.OrderState)&&!(f.PreSessionGhost.Contains(o)&&o.OrderState==OrderState.Initialized&&o.Filled==0)&&FindFollowerLink(f,o,o.OrderId)==null)
+            reservations.AddRange(actual.Where(o=>o.Instrument!=null&&o.Instrument.FullName==instrument.FullName&&ExitSide(o.OrderAction)==side&&!Order.IsTerminalState(o.OrderState)&&!(f.PreSessionGhost.Contains(o)&&o.OrderState==OrderState.Initialized&&o.Filled==0)&&FindFollowerLink(f,o,o.OrderId)==null)
                 .Select(o=>Tuple.Create(o.Oco,Math.Max(0,o.Quantity-o.Filled))));
             return reservations.Where(x=>string.IsNullOrEmpty(x.Item1)).Sum(x=>x.Item2)+
                 reservations.Where(x=>!string.IsNullOrEmpty(x.Item1)&&x.Item1!=current.Oco).GroupBy(x=>x.Item1).Sum(g=>g.Max(x=>x.Item2));
@@ -3583,7 +3627,7 @@ namespace NinjaTrader.NinjaScript.AddOns.Kinfx
             if(DryRun||order==null||link.CancelState!=CommandState.None||Order.IsTerminalState(link.ObservedState)||Order.IsTerminalState(order.OrderState))return;
             link.CancellationRequested=true;link.CancelState=CommandState.Queued;
             Dispatch(f,()=>{
-                if(link.SubmitVetoed||Order.IsTerminalState(order.OrderState))return;
+                if(!link.HandedToProvider||Order.IsTerminalState(order.OrderState))return;
                 link.CancelState=CommandState.Sent;
                 f.Account.Cancel(new[]{order});
             },err=>{
@@ -3617,7 +3661,7 @@ namespace NinjaTrader.NinjaScript.AddOns.Kinfx
             {
                 // Independent exits cannot share capacity. Refuse excess intent without timing out an already protected account.
                 if(link.Exit&&link.Group==null&&link.Latest.Type!=OrderType.Market&&!HasPendingEntryWork(f)&&!f.AllocationUncertain&&OwnedPosition(f)!=0&&ExitPosition(f)==OwnedPosition(f)&&
-                    ProtectionPlanFor(f).Unprotected==0&&links.Values.SelectMany(v=>v).Where(x=>x.Follower==f&&x.Exit&&x!=link&&x.Order!=null&&x.SubmittedAction==link.Latest.Action&&CapturedRemaining(x)>0)
+                    ProtectionPlanFor(f).Unprotected==0&&links.Values.SelectMany(v=>v).Where(x=>x.Follower==f&&x.Exit&&x!=link&&x.Order!=null&&ExitSide(x.SubmittedAction)==ExitSide(link.Latest.Action)&&CapturedRemaining(x)>0)
                         .All(x=>x.AcceptanceConfirmed&&!x.Cancelled&&x.RequestedQuantity==x.ReservedQuantity&&Volatile.Read(ref x.ChangesInFlight)==0))
                 {
                     link.Cancelled=true;link.Waiting=false;
@@ -3640,7 +3684,6 @@ namespace NinjaTrader.NinjaScript.AddOns.Kinfx
                 link.SubmittedSpec=new DesiredOrderSpec(qty,s.Limit,s.Stop);
                 link.Order=order;link.Wrappers.Add(order); link.SubmittedAction=s.Action; link.RequestedQuantity=qty; link.ReservedQuantity=qty; link.ObservedState=OrderState.Submitted; link.Waiting=false; link.SubmissionInFlight=true; ledgerUnresolved=true;
             }
-            bool handedToProvider=false;
             Dispatch(f,()=>{
                 // Linearize at the dispatcher boundary, after all earlier provider operations.
                 if(!link.Exit)lock(controlGate)
@@ -3651,23 +3694,21 @@ namespace NinjaTrader.NinjaScript.AddOns.Kinfx
                         !Listable(leader)||leader.Name!=leaderKey||leader.Connection!=leaderConnection||
                         !Listable(f.Account)||order.Account!=f.Account||f.Connection!=f.Account.Connection)
                     {
-                        link.SubmitVetoed=true;
                         throw new GroupSupportChangedException("Entry authorization changed, submission NOT sent");
                     }
                 }
-                if(authorization!=null)lock(controlGate)
+                if(link.Exit)lock(controlGate)
                 {
-                    if(link.Cancelled||f.ProviderFaulted||f.AllocationUncertain||link.Group.Frozen||authorization.Session!=Volatile.Read(ref sessionGeneration)||authorization.Revision!=Volatile.Read(ref link.Group.Revision)||authorization.Frontier!=Volatile.Read(ref f.CapturedCallbacks)||authorization.LeaderFrontier!=Volatile.Read(ref leaderCaptured))
+                    if(link.Cancelled||authorization!=null&&(f.ProviderFaulted||f.AllocationUncertain||link.Group.Frozen||authorization.Session!=Volatile.Read(ref sessionGeneration)||authorization.Revision!=Volatile.Read(ref link.Group.Revision)||authorization.Frontier!=Volatile.Read(ref f.CapturedCallbacks)||authorization.LeaderFrontier!=Volatile.Read(ref leaderCaptured)))
                         throw new GroupSupportChangedException("waiting protection frontier changed before submit authorization; submission NOT sent");
                 }
-                handedToProvider=true;
+                link.HandedToProvider=true;
                 f.Account.Submit(new[]{order});
             },err=>
             {
                 try {
-                    if(err!=null&&!handedToProvider)
+                    if(err!=null&&!link.HandedToProvider)
                     {
-                        link.SubmitVetoed=true;
                         // No Submit was sent. Discard only this unsent wrapper, then re-evaluate captured evidence.
                         // The wrapper stays in Account.Orders as Initialized: record it as a never-sent copier ghost (inert unless it ever fills).
                         f.PreSessionGhost.Add(order);
@@ -3697,6 +3738,10 @@ namespace NinjaTrader.NinjaScript.AddOns.Kinfx
             CheckRisk(f);
             if(Order.IsTerminalState(order.OrderState)||link.Cancelled)return;
             if(!link.Exit&&(!f.Following||f.Latch.Locked))return;
+            // A market fill can consume these claims before Position catches up. Leave an
+            // unsupported group untouched while CheckRisk applies the normal position grace.
+            var support=link.Group==null?null:GroupCertificate(link.Group,false);
+            if(support!=null&&!support.Supported)return;
             // Risk latch/pause must never cancel protection or prohibit price changes / reductions.
             int p=link.Exit?ExitPosition(f):EntryPosition(f);
             if(link.Exit&&p==0&&OwnedPosition(f)!=0) { Lock(f,"Ambiguous flat Position conflicts with owned executions — existing exit left unchanged; manual reconciliation required, coverage unverified");return; }
@@ -3715,14 +3760,7 @@ namespace NinjaTrader.NinjaScript.AddOns.Kinfx
             int closable=link.Exit?(s.Action==OrderAction.Sell?Math.Max(0,p):Math.Max(0,-p)):Math.Abs(p);
             int filled=link.ObservedFilled;
             int accountClosable=closable;
-            if(link.Group!=null)
-            {
-                // Existing amendments retain their ordered command stream and conservative reservation.
-                // Retirement/new submissions still require the fully settled certificate.
-                var support=GroupCertificate(link.Group,false);
-                if(!support.Supported)return; // No speculative resize/cancel of sole protection.
-                closable=Math.Min(closable,support.Held);
-            }
+            if(support!=null)closable=Math.Min(closable,support.Held);
             int qty=RiskPolicy.ChangeTotal(link.ReservedQuantity,filled,link.Desired,link.Exit,closable,link.Exit?Math.Max(0,ExitReserved(link)-(accountClosable-closable)):PendingEntries(f,order),f.Settings.MaxContracts,entries&&f.Following&&!f.Paused&&!f.Latch.Locked);
             // Effective quantity the provider holds or is about to hold: a Change still in flight counts, not the stale applied value.
             bool changePending=Volatile.Read(ref link.ChangesInFlight)>0||link.AwaitingChangeAck;
@@ -3862,7 +3900,7 @@ namespace NinjaTrader.NinjaScript.AddOns.Kinfx
                     link.Cancelled=true;link.Waiting=false;
                     foreach(var waiting in link.Group.Members.Where(x=>x.Order==null)){waiting.Cancelled=true;waiting.Waiting=false;}
                     RefreshGroupPlan(link.Group);
-                    if(!f.Flattening&&link.Group.Claims.Sum(x=>x.Captured)>link.Group.Members.Sum(x=>x.ObservedFilled)&&!link.Group.Members.Any(x=>x.Order!=null&&!Order.IsTerminalState(x.ObservedState)&&!x.Cancelled))
+                    if(!f.Flattening&&!link.FlatRetired&&link.Group.Claims.Sum(x=>x.Captured)>link.Group.Members.Sum(x=>x.ObservedFilled)&&!link.Group.Members.Any(x=>x.Order!=null&&!Order.IsTerminalState(x.ObservedState)&&!x.Cancelled))
                         Lock(f,"Protective group terminal with uncovered allocated exposure — manual recovery required"+(UnprotectedLots(f)>0?" — "+UnprotectedText(f):""));
                 }
                 RecomputeDisablePending(f);
@@ -3953,7 +3991,7 @@ namespace NinjaTrader.NinjaScript.AddOns.Kinfx
             double raw=f.Account.Get(AccountItem.RealizedProfitLoss,f.Account.Denomination)+f.Account.Get(AccountItem.UnrealizedProfitLoss,f.Account.Denomination);
             double equity=f.Account.Get(AccountItem.NetLiquidation,f.Account.Denomination);
             if(!f.Settings.BaselineSet && RiskPolicy.Finite(raw)) { f.Settings.Baseline=raw; f.Settings.BaselineSet=true; }
-            f.HighWater=Math.Max(f.HighWater,equity);
+            if(RiskPolicy.Finite(equity))f.HighWater=Math.Max(f.HighWater,equity);
             var settings=f.Settings.Clone();
             if(settings.LocalTrail && settings.TrailDistance>0) settings.Floor=Math.Max(settings.Floor,f.HighWater-settings.TrailDistance);
             bool was=f.Latch.Locked;
