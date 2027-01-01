@@ -24,7 +24,7 @@ jobs:
       - name: Language table, public verifier and progress sync
         shell: bash
         run: |
-          python -B scripts/engine_guard.py --check a92d583b3a51d951e15ad49856c5db4b42d019a4a8736a2d70aa5b0b942e71c4
+          python -B scripts/engine_guard.py --check ddc169733b44b2cc9e9f6997be81d9023126e1eda5fe2cac31c5b562aa9c27b1
           python -B scripts/gen_lang.py --check
           python -B scripts/offline.py verify
           python -B scripts/progress.py --check

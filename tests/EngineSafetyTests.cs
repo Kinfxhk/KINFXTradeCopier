@@ -784,6 +784,43 @@ class EngineSafetyTests {
    Check(UnprotectedNow(e)==2,"cancelled leader intent is not reported as actual protection");
   }
  }
+ static void ReauthorizedGroupOrderStillAcceptsLeaderCancel(){
+  var l=Acc("reprice leader");var a=Acc("reprice follower");
+  using(var e=Arm(l,a))using(var release=new ManualResetEvent(false)){
+   l.Emit(LeaderOrder(l,NinjaTrader.Cbi.OrderAction.Buy));Drain(e);Fill(a,2);Drain(e);
+   var target=LeaderLimit(l,NinjaTrader.Cbi.OrderAction.Sell,"group",2,110);
+   Check(FollowerOf(e).Dispatcher.Post(()=>release.WaitOne(5000)),"hold provider queue");
+   try{
+    l.Emit(target);Pump(e);Check(a.Creates==2&&a.Submits==1,"first target queued");
+    target.LimitPrice=111;l.Emit(target);Pump(e);
+   }finally{release.Set();}
+   Drain(e);var copy=a.Orders.Last();
+   Check(a.Creates==3&&a.SubmitAttempts==2&&copy.LimitPrice==111,"only the repriced target reached the provider");
+   target.OrderState=NinjaTrader.Cbi.OrderState.Cancelled;l.Emit(target);Drain(e);e.Poll();Drain(e);
+   Check(a.CancelAttempts==1&&copy.OrderState==NinjaTrader.Cbi.OrderState.Cancelled,"cancel the accepted replacement exactly once; "+Probe(a));
+  }
+ }
+ static void WithdrawnQueuedGroupNeverCallsProvider(){CheckWithdrawnExit("group");}
+ static void WithdrawnQueuedIndependentExitNeverCallsProvider(){CheckWithdrawnExit("");}
+ static void CheckWithdrawnExit(string oco){
+  var l=Acc("withdraw leader");var a=Acc("withdraw follower");
+  using(var e=Arm(l,a))using(var release=new ManualResetEvent(false)){
+   l.Emit(LeaderOrder(l,NinjaTrader.Cbi.OrderAction.Buy));Drain(e);Fill(a,2);Drain(e);
+   var target=LeaderLimit(l,NinjaTrader.Cbi.OrderAction.Sell,oco,2,110);
+   Check(FollowerOf(e).Dispatcher.Post(()=>release.WaitOne(5000)),"hold provider queue");
+   ManualResetEvent worker=null;
+   try{
+    l.Emit(target);Pump(e);target.OrderState=NinjaTrader.Cbi.OrderState.Cancelled;l.Emit(target);Pump(e);
+    Check(e.ProviderCallsInFlight==2,"both submit and cancel queued");
+    HoldWorker(e,out worker);release.Set();
+    using(var done=new ManualResetEvent(false)){
+     Check(FollowerOf(e).Dispatcher.Post(()=>done.Set())&&done.WaitOne(3000),"provider queue drained before worker completions");
+    }
+   }finally{release.Set();if(worker!=null)worker.Set();}
+   Drain(e);
+   Check(a.SubmitAttempts==1&&a.CancelAttempts==0,"a locally refused order must never reach Submit or Cancel");
+  }
+ }
  static void CancelledGroupAckReleasesOnlyUnconsumedClaims() {
   foreach(bool partial in new[]{false,true}) {
    var l=Acc("cancel claims leader "+partial);var a=Acc("cancel claims follower "+partial);a.AsyncCancel=true;
@@ -1422,6 +1459,26 @@ class EngineSafetyTests {
   var old=a.CreateOrder(inst,NinjaTrader.Cbi.OrderAction.Buy,NinjaTrader.Cbi.OrderType.Market,NinjaTrader.Cbi.OrderEntry.Manual,NinjaTrader.Cbi.TimeInForce.Day,1,0,0,"","manual-history",DateTime.MaxValue,null);
   old.OrderId="695407360007";old.Filled=1;old.OrderState=NinjaTrader.Cbi.OrderState.Filled;lock(a.Orders)a.Orders.Add(old);
   using(var e=Arm(l,a,t=>latest=t)){l.Emit(LeaderOrder(l,NinjaTrader.Cbi.OrderAction.Buy));Wait(()=>a.Submits==1,"copy still works after history was ignored");Drain(e);Check(latest==null||!latest.Locked,"pre-session filled history must not lock the follower");}}
+ static void SameHistoryWrapperCannotHideNewActivity(){
+  foreach(bool callback in new[]{true,false})foreach(string id in new[]{"historical",null}){
+   var l=Acc("history leader "+callback+id);var a=Acc("history follower "+callback+id);
+   var old=LeaderOrder(a,NinjaTrader.Cbi.OrderAction.Buy);old.OrderState=NinjaTrader.Cbi.OrderState.Cancelled;old.OrderId=id;
+   a.Orders.Add(old);
+   using(var e=Arm(l,a)){
+    a.Emit(old);Drain(e);Check(e.Snapshot.Locked==0,"unchanged history is inert");
+    if(callback)a.EmitCaptured(old,2,1,NinjaTrader.Cbi.OrderState.Cancelled);
+    else{old.OrderState=NinjaTrader.Cbi.OrderState.Working;e.Poll();}
+    Drain(e);l.Emit(LeaderOrder(l,NinjaTrader.Cbi.OrderAction.Buy));Drain(e);
+    Check(e.Snapshot.Locked==1&&a.Submits==0,"a changed historical order must block entries even before Position updates");
+   }
+  }
+ }
+ static void InitializedCopierWrapperWithFillsCannotCertifyFlat(){
+  var a=Acc("initialized fill");var order=LeaderOrder(a,NinjaTrader.Cbi.OrderAction.Buy);
+  order.Name="KTC>initialized";order.OrderState=NinjaTrader.Cbi.OrderState.Initialized;a.Orders.Add(order);
+  Check(CopierEngine.Clean(a,inst),"unfilled copier ghost is inert");
+  order.Filled=1;Check(!CopierEngine.Clean(a,inst),"positive fill evidence invalidates the ghost exemption");
+ }
  // The guard itself stays: a NEW filled order with no link that appears AFTER Start is unknown activity and still locks.
  static void NewUnlinkedFilledOrderAfterStartStillLocks(){var l=Acc("newfill lead");var a=Acc("newfill follow");AccountTelemetry latest=null;
   using(var e=Arm(l,a,t=>latest=t)){var manual=a.CreateOrder(inst,NinjaTrader.Cbi.OrderAction.Buy,NinjaTrader.Cbi.OrderType.Market,NinjaTrader.Cbi.OrderEntry.Manual,NinjaTrader.Cbi.TimeInForce.Day,1,0,0,"","manual-new",DateTime.MaxValue,null);
@@ -1757,6 +1814,37 @@ class EngineSafetyTests {
    Check(a.Cancels==1&&fs.OrderState==NinjaTrader.Cbi.OrderState.Cancelled,"the orphaned stop is cancelled exactly once, whichever engine path does it; cancels="+a.Cancels+" stop state="+fs.OrderState);
    Check(latest==null||!latest.Locked,"no lock on the clean market close; reason: "+(latest==null?"":latest.Reason));}
   finally{e.Dispose();}}
+ static void MarketCloseRetiresOcoOnlyAfterSettledFlat(){
+  foreach(int side in new[]{1,-1}){
+   var l=Acc("close leader "+side);var a=Acc("close follower "+side);
+   a.AsyncCancel=side<0;
+   using(var e=Arm(l,a)){
+    var entry=LeaderOrder(l,side>0?NinjaTrader.Cbi.OrderAction.Buy:NinjaTrader.Cbi.OrderAction.SellShort);
+    l.Emit(entry);Drain(e);FillAtPosition(e,entry,side*2);FillAtPosition(e,a.Orders.Single(),side*2);
+    var action=side>0?NinjaTrader.Cbi.OrderAction.Sell:NinjaTrader.Cbi.OrderAction.BuyToCover;
+    var stop=LeaderOrder(l,action,"bracket");stop.OrderType=NinjaTrader.Cbi.OrderType.StopMarket;
+    stop.StopPrice=100-5*side;stop.LimitPrice=0;l.Emit(stop);Drain(e);
+    l.Emit(LeaderLimit(l,action,"bracket",2,100+10*side));Drain(e);
+    var close=LeaderOrder(l,action);close.OrderType=NinjaTrader.Cbi.OrderType.Market;close.LimitPrice=0;
+    l.Emit(close);Drain(e);FillAtPosition(e,close,0);
+    Check(a.Submits==4&&a.Cancels==0,"market acceptance alone cannot retire protection");
+    var copy=a.Orders.Last();copy.Filled=1;copy.OrderState=NinjaTrader.Cbi.OrderState.PartFilled;SetPos(a,1);a.Emit(copy);Drain(e);
+    Check(a.Cancels==0,"partial close still needs protection");
+    copy.Filled=2;copy.OrderState=NinjaTrader.Cbi.OrderState.Filled;a.Emit(copy);Drain(e);
+    Check(a.Cancels==0,"wait for Position to agree with the closing fills");
+    a.Positions.Clear();e.Poll();Drain(e);e.Poll();Drain(e);
+    if(a.AsyncCancel){
+     Check(a.CancelAttempts==2&&!e.CanClose(),"do not repeat cancellations or detach before acknowledgement");
+     foreach(var leg in a.Orders.Skip(1).Take(2)){leg.OrderState=NinjaTrader.Cbi.OrderState.Cancelled;a.Emit(leg);Drain(e);}
+    }
+    Check(a.CancelAttempts==2&&a.Orders.Skip(1).Take(2).All(x=>x.OrderState==NinjaTrader.Cbi.OrderState.Cancelled),
+     "an independent market fill closed all owned lots so neither OCO leg may reverse the account; "+Probe(a));
+    Check(e.Snapshot.Locked==0&&e.CanClose(),"confirmed flat and both cancellations acknowledged");
+    FillAtPosition(e,a.Orders[1],-2*side);
+    Check(e.Snapshot.Locked==1&&!e.CanClose()&&a.Submits==4,"a late bracket fill is new exposure requiring manual review");
+   }
+  }
+ }
  // Pins the limit of the fix: only the copier's own NON-market exits are ignored. Two leader MARKET exits for a 1-lot position must still reserve against each other,
  // so at most 1 lot is ever market-sold.
  static void TwoMarketExitsStillNeverOverCloseOneLot(){var l=Acc("two lead");var a=Acc("two follow");
@@ -2849,6 +2937,51 @@ class EngineSafetyTests {
    FillAtPosition(e,entry,-4);FillAtPosition(e,a.Orders.Single(),-3);
    l.Emit(LeaderOrder(l,NinjaTrader.Cbi.OrderAction.BuyToCover,"",1));Drain(e);
    Check(a.Submits==1&&a.Creates==1&&e.Snapshot.Locked==0,"unmatched exits do not allocate or consume later entry lots; "+Probe(a));
+  }
+ }
+ static void RatioBracketAfterSkippedEntryCannotClaimLaterFill(){
+  var l=Acc("skipped leader");var a=Acc("skipped follower");
+  using(var e=new CopierEngine(x=>{},t=>{},(b,s)=>{},(n,r)=>{})){
+   e.Start(l,inst,new[]{Tuple.Create(a,new RiskSettings{MaxContracts=1,CapBehavior="Skip"},new RiskLatch())});Drain(e);
+   var skipped=LeaderOrder(l,NinjaTrader.Cbi.OrderAction.Buy,"",2);l.Emit(skipped);Drain(e);FillAtPosition(e,skipped,2);
+   var stale=LeaderLimit(l,NinjaTrader.Cbi.OrderAction.Sell,"skipped bracket",1,110);l.Emit(stale);Drain(e);
+   Check(a.Submits==0,"no exposure after skipped entry");
+   var next=LeaderOrder(l,NinjaTrader.Cbi.OrderAction.Buy,"",1);l.Emit(next);Drain(e);
+   FillAtPosition(e,next,3);FillAtPosition(e,a.Orders.Single(),1);e.Poll();Drain(e);
+   Check(a.Submits==1&&UnprotectedNow(e)==1,"old bracket cannot be submitted against a later entry; "+Probe(a));
+   l.Emit(LeaderLimit(l,NinjaTrader.Cbi.OrderAction.Sell,"current bracket",1,120));Drain(e);
+   Check(a.Submits==2&&a.Orders.Last().LimitPrice==120&&UnprotectedNow(e)==0,"fresh bracket covers its own lot");
+  }
+ }
+ static void MixedShortCoversShareOneExitBudget(){
+  foreach(bool ticketFirst in new[]{false,true}){
+   var l=Acc("short leader "+ticketFirst);var a=Acc("short follower "+ticketFirst);
+   using(var e=Arm(l,a)){
+    var entry=LeaderOrder(l,NinjaTrader.Cbi.OrderAction.SellShort,"",3);l.Emit(entry);Drain(e);
+    FillAtPosition(e,entry,-3);FillAtPosition(e,a.Orders.Single(),-3);
+    var ticket=LeaderOrder(l,NinjaTrader.Cbi.OrderAction.Buy,"",2);
+    var cover=LeaderOrder(l,NinjaTrader.Cbi.OrderAction.BuyToCover,"",2);
+    ticket.OrderType=cover.OrderType=NinjaTrader.Cbi.OrderType.Market;ticket.LimitPrice=cover.LimitPrice=0;
+    l.Emit(ticketFirst?ticket:cover);Drain(e);l.Emit(ticketFirst?cover:ticket);Drain(e);
+    Check(a.Submits==3&&a.Orders[1].Quantity==2&&a.Orders[2].Quantity==1,"independent covers cannot reverse a three-lot short; "+Probe(a));
+    var second=ticketFirst?cover:ticket;second.Quantity=3;l.Emit(second);Drain(e);
+    Check(a.Changes==0&&a.Cancels==0&&e.Snapshot.Locked==0,"amendments must respect both forms of short cover");
+   }
+  }
+ }
+ static void NonfiniteEquityCannotPoisonTrailingHighWater(){
+  foreach(double bad in new[]{double.NaN,double.PositiveInfinity}){
+   var l=Acc("trail leader "+bad);var a=Acc("trail follower "+bad);
+   using(var e=new CopierEngine(x=>{},t=>{},(b,s)=>{},(n,r)=>{})){
+    var settings=new RiskSettings{LocalTrail=true,TrailDistance=1000};
+    e.Start(l,inst,new[]{Tuple.Create(a,settings,new RiskLatch())});Drain(e);
+    a.Equity=52000;e.Poll();Drain(e);a.Equity=bad;e.Poll();Drain(e);
+    var row=e.Snapshot.Followers.Single();
+    Check(row.Locked&&!row.Following,"invalid telemetry must still block entries");
+    Check(row.HighWater==52000,"only finite observations may update persisted high-water");
+    a.Equity=50500;e.Poll();Drain(e);settings.HighWater=e.Snapshot.Followers.Single().HighWater;
+    Check(settings.Valid()&&!RiskPolicy.CanUnlock(settings,0,a.Equity,true),"the last valid trailing floor survives recovery");
+   }
   }
  }
  static void FixedModeScaleOutAndOcoShareRoundingRemainder(){

@@ -219,6 +219,26 @@ class RiskTests {
   Eq("History required",RiskPolicy.ConsistencyAdvice(new RiskSettings {Consistency=40}));
   Eq("Over advisory limit: 50.00%",RiskPolicy.ConsistencyAdvice(new RiskSettings {Consistency=40,BestDay=500,TotalProfit=1000}));
  }
+ static void UnreadableLatchJournalIsNotAnEmptyJournal(){
+  string path=System.IO.Path.GetFullPath("risk-latches.xml");
+  Eq(0,SettingsStore.ReadLatches(path).Count);
+  System.IO.Directory.CreateDirectory(path);
+  try{
+   bool refused=false;
+   try{SettingsStore.ReadLatches(path);}catch(UnauthorizedAccessException){refused=true;}catch(System.IO.IOException){refused=true;}
+   Eq(true,refused);
+  }finally{System.IO.Directory.Delete(path);}
+ }
+ static void MalformedLatchRowsCannotDisappearOnSave(){
+  string path=System.IO.Path.GetFullPath("malformed-latches.xml");
+  foreach(string row in new[]{"<Locked account='A' reason='Daily loss'/>","<Lock account='' reason='Daily loss'/>"}){
+   string xml="<Latches>"+row+"</Latches>";System.IO.File.WriteAllText(path,xml);
+   bool refused=false;
+   try{SettingsStore.SaveLatch(path,"B","Disconnected");}catch(System.IO.InvalidDataException){refused=true;}
+   Eq(true,refused);Eq(xml,System.IO.File.ReadAllText(path));
+  }
+  System.IO.File.Delete(path);
+ }
  static void Quantity() {
   Eq(3,RiskPolicy.Quantity(5,0.75)); Eq(0,RiskPolicy.Quantity(1,0.1));
   Eq(0,RiskPolicy.Quantity(5,-1)); Eq(0,RiskPolicy.Quantity(5,double.NaN)); Eq(0,RiskPolicy.Quantity(int.MaxValue,2));
@@ -752,6 +772,17 @@ static void LogExportMask() {
   var roundedZero=ConsistencyEval(ConsistencySnap(1,100,true),ConsistencySnap(0,0,false,ratio:0.1));
   Eq(PositionConsistencyStatus.QtyMatch,roundedZero.Status); Eq("qty 0",roundedZero.Badge); NullDelta(roundedZero.PriceDeltaTicks);
   Eq(2,PositionConsistency.ExpectedSignedQuantity(4,0.5,10)); Eq(-3,PositionConsistency.ExpectedSignedQuantity(-3,1,10)); Eq(4,PositionConsistency.ExpectedSignedQuantity(10,1,4));
+ }
+ static void OppositePositionsHaveNoComparablePrice(){
+  foreach(int side in new[]{1,-1}){
+   var leader=ConsistencySnap(2*side,100,true);var follower=ConsistencySnap(-2*side,102,true);
+   var drift=ConsistencyEval(leader,follower);
+   Eq(PositionConsistencyStatus.QtyDiverge,drift.Status);Eq(-4*side,drift.QtyDelta);
+   NullDelta(drift.PriceDeltaTicks);NullDelta(drift.AdverseTicks);Eq(false,drift.Badge.Contains("avg"));
+   follower.PlannedQuantity=follower.SignedQuantity;
+   var owned=ConsistencyEval(leader,follower);
+   Eq(PositionConsistency.ReasonNotComparable,owned.Reason);NullDelta(owned.PriceDeltaTicks);
+  }
  }
  static void FixedModeDriftRequiresOwnedQuantity()
  {
